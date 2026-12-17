@@ -92,8 +92,23 @@ mkdir -p "$APP_RES/node_modules" "$APP_RES/assets"
 
 cp package.json main.js preload.js asr_worker.py tts_clone_worker.py "$APP_RES/"
 ditto renderer "$APP_RES/renderer"
-ditto node_modules/three "$APP_RES/node_modules/three"
-ditto node_modules/@pixiv "$APP_RES/node_modules/@pixiv"
+
+# Copy all production runtime node_modules (three, @pixiv/three-vrm, @google/genai + runtime deps; excludes electron binary)
+node -e '
+const fs = require("fs");
+const path = require("path");
+const { execSync } = require("child_process");
+const appRes = process.argv[1];
+const lines = execSync("npm ls --omit=dev --parseable --all", { encoding: "utf8" }).trim().split("\n");
+for (const src of lines.slice(1)) {
+  if (!src || !fs.existsSync(src)) continue;
+  const rel = path.relative(process.cwd(), src);
+  if (!rel.startsWith("node_modules")) continue;
+  const dst = path.join(appRes, rel);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.cpSync(src, dst, { recursive: true });
+}
+' "$APP_RES"
 
 # Copy runtime assets (excluding heavy raw build intermediates)
 cp assets/morgan.png "$APP_RES/assets/" 2>/dev/null || true

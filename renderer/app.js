@@ -18,6 +18,7 @@ const btnToggleTts = document.getElementById('btnToggleTts');
 const btnStopAudio = document.getElementById('btnStopAudio');
 const dock = document.getElementById('dock');
 const btnDrag = document.getElementById('btnDrag');
+const btnLive = document.getElementById('btnLive');
 const btnMic = document.getElementById('btnMic');
 const textInput = document.getElementById('textInput');
 const btnSend = document.getElementById('btnSend');
@@ -42,7 +43,11 @@ const cfgAgyModel = document.getElementById('cfgAgyModel');
 const cfgGeminiKey = document.getElementById('cfgGeminiKey');
 const cfgGeminiModel = document.getElementById('cfgGeminiModel');
 const cfgGeminiBaseUrl = document.getElementById('cfgGeminiBaseUrl');
+const cfgLiveUseNativeAudio = document.getElementById('cfgLiveUseNativeAudio');
+const cfgLiveVoiceName = document.getElementById('cfgLiveVoiceName');
 const cfgTtsVoice = document.getElementById('cfgTtsVoice');
+const cfgTtsSpeed = document.getElementById('cfgTtsSpeed');
+const ttsSpeedVal = document.getElementById('ttsSpeedVal');
 const fishFields = document.getElementById('fishFields');
 const cfgFishKey = document.getElementById('cfgFishKey');
 const cfgFishRefId = document.getElementById('cfgFishRefId');
@@ -213,11 +218,20 @@ let recProcessor = null;
 let recChunks = [];
 let recSampleRate = 16000;
 
-// Audio playback + lip-sync analyser
+// Audio playback + lip-sync analyser (supports both TTS Audio elements & Gemini 4 Live 24kHz PCM stream)
 let audioCtx = null;
 let currentAudio = null;
 let analyser = null;
 let freqData = null;
+let livePlayCtx = null;
+let liveAnalyser = null;
+let liveFreqData = null;
+let livePcmPlayingCount = 0;
+let liveScheduledNodes = [];
+let nextLivePlayTime = 0;
+let liveCallActive = false;
+let liveEngineMode = 'vad-stream'; // 'vad-stream' | 'gemini-live'
+let geminiLiveConnected = false;
 
 // --- Three.js Scene (Genshin Impact-style anime lighting + rim backlight) ---
 const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
@@ -1228,6 +1242,13 @@ function updateAudioAmplitude() {
     for (let i = 1; i < len; i++) sum += freqData[i];
     const target = Math.min(1, (sum / (len * 115)) * 1.45);
     mouthOpenLevel += (target - mouthOpenLevel) * 0.45;
+  } else if (liveAnalyser && liveFreqData && livePcmPlayingCount > 0) {
+    liveAnalyser.getByteFrequencyData(liveFreqData);
+    let sum = 0;
+    const len = Math.min(28, liveFreqData.length);
+    for (let i = 1; i < len; i++) sum += liveFreqData[i];
+    const target = Math.min(1, (sum / (len * 110)) * 1.5);
+    mouthOpenLevel += (target - mouthOpenLevel) * 0.45;
   } else {
     mouthOpenLevel *= 0.8;
   }
@@ -1828,7 +1849,7 @@ function markUserInteraction() {
 
 setInterval(() => {
   if (config.avatarType !== 'builtin') return;
-  if (avatarMood !== 'idle' || isRecording || !settingsModal.classList.contains('hidden')) return;
+  if (avatarMood !== 'idle' || isRecording || liveCallActive || !settingsModal.classList.contains('hidden')) return;
   if (DAILY_SCENES[config.morganOutfit]) return; // user manually chose a daily scene
   if (Date.now() - lastInteractionAt > 120000 && !autoDailyActive) {
     autoDailyActive = true;
@@ -1958,17 +1979,40 @@ function showBubble(text, isError = false) {
   bubbleText.textContent = text;
   bubbleText.style.color = isError ? '#ff9eb1' : '#eef3ff';
   bubble.classList.remove('hidden');
+  bubbleText.scrollTop = bubbleText.scrollHeight;
 }
 
 let speechSessionId = 0;
+let activeStreamId = '';
+let streamingTtsQueue = [];
+let streamingTtsRunning = false;
+let streamingUnspokenBuf = '';
+let streamingEmotionSet = false;
 
-function stopAudio() {
+function clearLivePcmQueue() {
+  for (const node of liveScheduledNodes) {
+    try { node.stop(); } catch {}
+    try { node.disconnect(); } catch {}
+  }
+  liveScheduledNodes = [];
+  livePcmPlayingCount = 0;
+  nextLivePlayTime = 0;
+}
+
+function stopAudio(cancelActiveLlmStream = false) {
   speechSessionId++;
+  streamingTtsQueue = [];
+  streamingUnspokenBuf = '';
+  if (cancelActiveLlmStream && activeStreamId) {
+    window.aetherAPI.cancelChatStream(activeStreamId);
+    activeStreamId = '';
+  }
   if (currentAudio) {
     currentAudio.pause();
     currentAudio = null;
   }
-  avatarMood = 'idle';
+  clearLivePcmQueue();
+  avatarMood = liveCallActive ? 'listening' : 'idle';
   btnStopAudio.classList.add('hidden');
 }
 
@@ -2001,7 +2045,7 @@ function playAudioUrl(url, revokeOnEnd = false, playbackRate = 1.0) {
     const finish = () => {
       if (revokeOnEnd) URL.revokeObjectURL(url);
       if (currentAudio === audio) {
-        avatarMood = 'idle';
+        avatarMood = liveCallActive ? 'listening' : 'idle';
         btnStopAudio.classList.add('hidden');
         currentAudio = null;
       }
@@ -2041,6 +2085,13 @@ function splitIntoSpeechChunks(text) {
   return chunks.slice(0, 8);
 }
 
+function getPlaybackRateForEngine(engine) {
+  const userSpeed = Math.max(0.75, Math.min(1.5, Number(config.ttsSpeed) || 1.0));
+  if (engine === 'qwen3-tts-morgan') return 1.12;
+  if (engine === 'edge-tts') return 1.0;
+  return userSpeed;
+}
+
 async function speakText(text) {
   stopAudio();
   if (config.ttsEnabled === false) return;
@@ -2057,34 +2108,140 @@ async function speakText(text) {
       nextPromise = window.aetherAPI.synthesizeTTS(chunks[i + 1]);
     }
     if (res?.ok && res.base64) {
-      const rate = res.engine === 'qwen3-tts-morgan' ? 1.15 : 1.0;
-      await playBase64Audio(res.base64, res.mimeType || 'audio/mpeg', rate);
+      await playBase64Audio(res.base64, res.mimeType || 'audio/mpeg', getPlaybackRateForEngine(res.engine));
       if (mySession !== speechSessionId) return;
     }
   }
 }
 
-// --- Chat Flow ---
+async function drainStreamingTtsQueue(mySession) {
+  if (streamingTtsRunning) return;
+  streamingTtsRunning = true;
+  try {
+    let prefetched = null; // { text, promise }
+    while (streamingTtsQueue.length > 0 && mySession === speechSessionId) {
+      const currentClause = streamingTtsQueue.shift();
+      const curPromise = (prefetched && prefetched.text === currentClause)
+        ? prefetched.promise
+        : window.aetherAPI.synthesizeTTS(currentClause);
+      prefetched = null;
+
+      if (streamingTtsQueue.length > 0) {
+        const nextClause = streamingTtsQueue[0];
+        prefetched = { text: nextClause, promise: window.aetherAPI.synthesizeTTS(nextClause) };
+      }
+
+      const res = await curPromise;
+      if (mySession !== speechSessionId) return;
+      if (!prefetched && streamingTtsQueue.length > 0) {
+        const nextClause = streamingTtsQueue[0];
+        prefetched = { text: nextClause, promise: window.aetherAPI.synthesizeTTS(nextClause) };
+      }
+      if (res?.ok && res.base64) {
+        await playBase64Audio(res.base64, res.mimeType || 'audio/mpeg', getPlaybackRateForEngine(res.engine));
+      }
+    }
+  } finally {
+    streamingTtsRunning = false;
+    if (streamingTtsQueue.length > 0 && mySession === speechSessionId) {
+      drainStreamingTtsQueue(mySession);
+    }
+  }
+}
+
+function enqueueStreamingSpeechDelta(delta, flushAll = false, mySession = speechSessionId) {
+  if (config.ttsEnabled === false) return;
+  if (delta) streamingUnspokenBuf += delta;
+
+  while (streamingUnspokenBuf.length > 0) {
+    // Emit immediately on hard sentence end (。！？.!?\n), or on clause pause (，,；;：:) once >= 18 chars
+    const hardMatch = streamingUnspokenBuf.match(/^[\s\S]*?[。！？.!?\n]+/);
+    let cutLen = 0;
+    if (hardMatch) {
+      cutLen = hardMatch[0].length;
+    } else if (streamingUnspokenBuf.length >= 18) {
+      const softMatch = streamingUnspokenBuf.match(/^[\s\S]{14,}?[，,；;：:—]+/);
+      if (softMatch) cutLen = softMatch[0].length;
+    }
+    if (!cutLen) break;
+    const clause = streamingUnspokenBuf.slice(0, cutLen).trim();
+    streamingUnspokenBuf = streamingUnspokenBuf.slice(cutLen);
+    if (clause) {
+      streamingTtsQueue.push(clause);
+      drainStreamingTtsQueue(mySession);
+    }
+  }
+
+  if (flushAll && streamingUnspokenBuf.trim()) {
+    const tail = streamingUnspokenBuf.trim();
+    streamingUnspokenBuf = '';
+    streamingTtsQueue.push(tail);
+    drainStreamingTtsQueue(mySession);
+  }
+}
+
+// --- Real-Time Streaming Chat Flow (Token-by-Token Bubble + Clause-by-Clause Streaming Voice!) ---
+window.aetherAPI.onChatUserTranscript(({ streamId, text }) => {
+  if (streamId !== activeStreamId) return;
+  showBubble(`🎙️「${text}」\n思考中…`);
+});
+
+window.aetherAPI.onChatStreamDelta(({ streamId, delta, fullText }) => {
+  if (streamId !== activeStreamId) return;
+  const cleanFull = String(fullText || '').trim();
+  if (cleanFull) {
+    showBubble(cleanFull);
+    if (!streamingEmotionSet && cleanFull.length >= 8) {
+      streamingEmotionSet = true;
+      inferEmotionFromReply(cleanFull);
+    }
+  }
+  if (delta) {
+    enqueueStreamingSpeechDelta(delta, false, speechSessionId);
+  }
+});
+
+window.aetherAPI.onChatStreamDone(({ streamId, ok, text, error }) => {
+  if (streamId !== activeStreamId) return;
+  activeStreamId = '';
+  if (!liveCallActive) dock.classList.remove('active');
+  if (!ok) {
+    avatarMood = liveCallActive ? 'listening' : 'idle';
+    showBubble(error || '请求失败', true);
+    return;
+  }
+  if (!streamingEmotionSet) {
+    inferEmotionFromReply(text);
+  }
+  showBubble(text);
+  enqueueStreamingSpeechDelta('', true, speechSessionId);
+  if (config.ttsEnabled === false) {
+    avatarMood = liveCallActive ? 'listening' : 'idle';
+  }
+});
+
 async function submitTurn({ text = '', audioBase64 = '', audioMimeType = '' }) {
   if (!text && !audioBase64) return;
   markUserInteraction();
-  stopAudio();
-  avatarMood = 'thinking';
-  dock.classList.add('active');
-  showBubble(text ? `思考中…（「${text.slice(0, 28)}」）` : '正在听你的语音并思考…');
 
-  const res = await window.aetherAPI.sendChat({ text, audioBase64, audioMimeType });
-  dock.classList.remove('active');
-
-  if (!res.ok) {
-    avatarMood = 'idle';
-    showBubble(res.error || '请求失败', true);
+  // If currently connected to native Gemini 4 Live WebSocket and user typed text, inject directly into Live session!
+  if (liveCallActive && liveEngineMode === 'gemini-live' && geminiLiveConnected && text && !audioBase64) {
+    stopAudio(false);
+    window.aetherAPI.sendGeminiLiveText(text);
+    showBubble(`「${text}」…`);
     return;
   }
 
-  inferEmotionFromReply(res.text);
-  showBubble(res.text);
-  await speakText(res.text);
+  stopAudio(true);
+  const streamId = `turn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  activeStreamId = streamId;
+  streamingEmotionSet = false;
+  streamingUnspokenBuf = '';
+  avatarMood = 'thinking';
+  dock.classList.add('active');
+  showBubble(text ? `思考中…（「${text.slice(0, 28)}」）` : '正在识别并思考…');
+
+  await window.aetherAPI.startChatStream({ streamId, text, audioBase64, audioMimeType });
 }
 
 async function handleSendText() {
@@ -2233,8 +2390,356 @@ async function stopVoiceInput() {
 }
 
 function toggleVoice() {
+  if (liveCallActive) {
+    // If hands-free Live Call is running, clicking single-mic switches cleanly out of Live Call
+    stopLiveCall();
+    return;
+  }
   if (isRecording) stopVoiceInput();
   else startVoiceInput();
+}
+
+// --- Hands-Free Continuous Real-Time Voice Call (📞 Live Mode: Adaptive VAD + Barge-In + Gemini 4 Live WebSocket) ---
+let liveMicStream = null;
+let liveMicCtx = null;
+let liveMicProcessor = null;
+let vadPreRoll = [];
+let vadSpeechChunks = [];
+let vadInSpeech = false;
+let vadSilenceMs = 0;
+let vadSpeechMs = 0;
+let vadOnsetFrames = 0;
+let vadBargeFrames = 0;
+let vadNoiseFloor = 0.007;
+let geminiLiveOutText = '';
+let geminiLiveReconnecting = false;
+
+function encodePcm16kBase64(float32Samples, inputSampleRate) {
+  const targetRate = 16000;
+  let samples = float32Samples;
+  if (inputSampleRate !== targetRate) {
+    const ratio = inputSampleRate / targetRate;
+    const newLen = Math.floor(float32Samples.length / ratio);
+    samples = new Float32Array(newLen);
+    for (let i = 0; i < newLen; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(float32Samples.length, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      for (let j = start; j < end; j++) sum += float32Samples[j];
+      samples[i] = sum / Math.max(1, end - start);
+    }
+  }
+  const buf = new ArrayBuffer(samples.length * 2);
+  const view = new DataView(buf);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x4000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x4000));
+  }
+  return btoa(bin);
+}
+
+function playGeminiLivePcm24k(base64Pcm) {
+  if (config.ttsEnabled === false) return;
+  if (!livePlayCtx) {
+    livePlayCtx = new AudioContext({ sampleRate: 24000 });
+    liveAnalyser = livePlayCtx.createAnalyser();
+    liveAnalyser.fftSize = 128;
+    liveFreqData = new Uint8Array(liveAnalyser.frequencyBinCount);
+    liveAnalyser.connect(livePlayCtx.destination);
+  }
+  if (livePlayCtx.state === 'suspended') livePlayCtx.resume();
+
+  const bin = atob(base64Pcm);
+  const sampleCount = Math.floor(bin.length / 2);
+  if (sampleCount <= 0) return;
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const view = new DataView(bytes.buffer);
+  const audioBuf = livePlayCtx.createBuffer(1, sampleCount, 24000);
+  const ch = audioBuf.getChannelData(0);
+  for (let i = 0; i < sampleCount; i++) {
+    ch[i] = view.getInt16(i * 2, true) / 32768;
+  }
+
+  const src = livePlayCtx.createBufferSource();
+  src.buffer = audioBuf;
+  src.playbackRate.value = Math.max(0.75, Math.min(1.5, Number(config.ttsSpeed) || 1.0));
+  src.connect(liveAnalyser);
+
+  const now = livePlayCtx.currentTime;
+  const startAt = Math.max(now + 0.015, nextLivePlayTime);
+  nextLivePlayTime = startAt + audioBuf.duration / src.playbackRate.value;
+  livePcmPlayingCount++;
+  liveScheduledNodes.push(src);
+  avatarMood = 'speaking';
+  btnStopAudio.classList.remove('hidden');
+
+  src.onended = () => {
+    livePcmPlayingCount = Math.max(0, livePcmPlayingCount - 1);
+    const idx = liveScheduledNodes.indexOf(src);
+    if (idx >= 0) liveScheduledNodes.splice(idx, 1);
+    if (livePcmPlayingCount === 0) {
+      avatarMood = liveCallActive ? 'listening' : 'idle';
+      btnStopAudio.classList.add('hidden');
+    }
+  };
+  src.start(startAt);
+}
+
+window.aetherAPI.onGeminiLivePcm((b64) => {
+  if (!liveCallActive || liveEngineMode !== 'gemini-live') return;
+  playGeminiLivePcm24k(b64);
+});
+
+window.aetherAPI.onGeminiLiveInputTranscript((txt) => {
+  if (!liveCallActive || liveEngineMode !== 'gemini-live' || !txt) return;
+  geminiLiveOutText = '';
+  showBubble(`🎙️「${txt.trim()}」`);
+});
+
+window.aetherAPI.onGeminiLiveOutputTranscript((txt) => {
+  if (!liveCallActive || liveEngineMode !== 'gemini-live' || !txt) return;
+  geminiLiveOutText += txt;
+  const clean = geminiLiveOutText.trim();
+  if (clean) {
+    showBubble(clean);
+    inferEmotionFromReply(clean);
+  }
+});
+
+window.aetherAPI.onGeminiLiveInterrupted(() => {
+  clearLivePcmQueue();
+  geminiLiveOutText = '';
+  if (liveCallActive) avatarMood = 'listening';
+});
+
+window.aetherAPI.onGeminiLiveTurnComplete(() => {
+  geminiLiveOutText = '';
+});
+
+window.aetherAPI.onGeminiLiveStatus(({ connected, reason, error }) => {
+  geminiLiveConnected = Boolean(connected);
+  if (!liveCallActive || liveEngineMode !== 'gemini-live') return;
+  if (!connected && error) {
+    showBubble(`Gemini Live 断开：${error}（已自动切换本地实时流式通话）`, true);
+    liveEngineMode = 'vad-stream';
+  } else if (!connected && (reason === 'go-away' || reason === 'idle-timeout')) {
+    // Auto-reconnect transparently on next speech frame
+    geminiLiveConnected = false;
+  }
+});
+
+async function startLiveCall() {
+  if (liveCallActive) return;
+  if (isRecording) await stopVoiceInputUI();
+  stopAudio(true);
+
+  const wantGeminiLive =
+    config.backendMode === 'gemini' &&
+    Boolean((config.geminiApiKey || '').trim()) &&
+    config.liveUseNativeAudio !== false;
+
+  liveEngineMode = wantGeminiLive ? 'gemini-live' : 'vad-stream';
+  if (liveEngineMode === 'gemini-live') {
+    const res = await window.aetherAPI.startGeminiLive();
+    if (!res?.ok) {
+      liveEngineMode = 'vad-stream';
+    } else {
+      geminiLiveConnected = true;
+    }
+  }
+
+  try {
+    liveMicStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+    liveMicCtx = new AudioContext();
+    const sr = liveMicCtx.sampleRate;
+    const src = liveMicCtx.createMediaStreamSource(liveMicStream);
+    liveMicProcessor = liveMicCtx.createScriptProcessor(2048, 1, 1);
+
+    vadPreRoll = [];
+    vadSpeechChunks = [];
+    vadInSpeech = false;
+    vadSilenceMs = 0;
+    vadSpeechMs = 0;
+    vadOnsetFrames = 0;
+    vadBargeFrames = 0;
+    vadNoiseFloor = 0.007;
+    const maxPreRollChunks = Math.max(4, Math.ceil((0.32 * sr) / 2048));
+
+    liveMicProcessor.onaudioprocess = (e) => {
+      if (!liveCallActive) return;
+      const input = e.inputBuffer.getChannelData(0);
+      const frame = new Float32Array(input);
+      const frameMs = (frame.length / sr) * 1000;
+
+      let sumSq = 0;
+      for (let i = 0; i < frame.length; i++) sumSq += frame[i] * frame[i];
+      const rms = Math.sqrt(sumSq / frame.length);
+
+      // Visual audio ring feedback on #btnLive
+      const ringPx = Math.min(9, 2 + Math.round(rms * 95));
+      btnLive.style.setProperty('--vad-ring', `${ringPx}px`);
+
+      if (liveEngineMode === 'gemini-live') {
+        // Stream continuous 16kHz PCM directly to Gemini 4 Live WebSocket
+        if (!geminiLiveConnected && rms > 0.018 && !geminiLiveReconnecting) {
+          geminiLiveReconnecting = true;
+          window.aetherAPI.startGeminiLive().finally(() => {
+            geminiLiveReconnecting = false;
+          });
+        }
+        if (geminiLiveConnected) {
+          const b64 = encodePcm16kBase64(frame, sr);
+          window.aetherAPI.sendGeminiLiveAudio(b64);
+        }
+        return;
+      }
+
+      // Path B: Adaptive Full-Duplex Client VAD + Barge-In + Streaming Antigravity/Gemini
+      const isBotBusy = avatarMood === 'speaking' || Boolean(activeStreamId);
+      if (!vadInSpeech && !isBotBusy) {
+        vadNoiseFloor = Math.max(0.004, Math.min(0.024, vadNoiseFloor * 0.96 + rms * 0.04));
+      }
+
+      const startThreshold = Math.max(0.016, vadNoiseFloor * 2.7);
+      const keepThreshold = Math.max(0.011, vadNoiseFloor * 1.9);
+      // Higher barge-in threshold prevents MacBook built-in speaker bleed from self-interrupting
+      const bargeThreshold = Math.max(0.072, vadNoiseFloor * 5.8);
+
+      if (!vadInSpeech) {
+        vadPreRoll.push(frame);
+        if (vadPreRoll.length > maxPreRollChunks) vadPreRoll.shift();
+
+        if (avatarMood === 'speaking') {
+          if (rms >= bargeThreshold) {
+            vadBargeFrames++;
+            if (vadBargeFrames >= 4) {
+              // User intentionally spoke over Morgan -> instant Barge-In!
+              stopAudio(true);
+              vadInSpeech = true;
+              vadSpeechChunks = [...vadPreRoll];
+              vadSpeechMs = vadSpeechChunks.length * frameMs;
+              vadSilenceMs = 0;
+              vadBargeFrames = 0;
+              avatarMood = 'listening';
+              showBubble('🟢 正在听你说…');
+            }
+          } else {
+            vadBargeFrames = 0;
+          }
+        } else if (rms >= startThreshold) {
+          vadOnsetFrames++;
+          if (vadOnsetFrames >= 2) {
+            if (activeStreamId) stopAudio(true);
+            vadInSpeech = true;
+            vadSpeechChunks = [...vadPreRoll];
+            vadSpeechMs = vadSpeechChunks.length * frameMs;
+            vadSilenceMs = 0;
+            vadOnsetFrames = 0;
+            avatarMood = 'listening';
+            showBubble('🟢 正在听你说…');
+          }
+        } else {
+          vadOnsetFrames = 0;
+        }
+      } else {
+        vadSpeechChunks.push(frame);
+        vadSpeechMs += frameMs;
+        if (rms >= keepThreshold) {
+          vadSilenceMs = 0;
+        } else {
+          vadSilenceMs += frameMs;
+        }
+
+        // End of utterance after ~680ms pause (or safety cap at 18s)
+        if (vadSilenceMs >= 680 || vadSpeechMs >= 18000) {
+          const chunksToSend = vadSpeechChunks;
+          const voicedMs = vadSpeechMs - vadSilenceMs;
+          vadInSpeech = false;
+          vadSpeechChunks = [];
+          vadPreRoll = [];
+          vadSilenceMs = 0;
+          vadSpeechMs = 0;
+
+          if (voicedMs >= 300) {
+            const totalLen = chunksToSend.reduce((acc, c) => acc + c.length, 0);
+            const merged = new Float32Array(totalLen);
+            let off = 0;
+            for (const c of chunksToSend) {
+              merged.set(c, off);
+              off += c.length;
+            }
+            const wavBase64 = encodeWav16k(merged, sr);
+            submitTurn({ audioBase64: wavBase64, audioMimeType: 'audio/wav' });
+          } else {
+            avatarMood = 'listening';
+          }
+        }
+      }
+    };
+
+    src.connect(liveMicProcessor);
+    liveMicProcessor.connect(liveMicCtx.destination);
+
+    liveCallActive = true;
+    avatarMood = 'listening';
+    btnLive.classList.add('recording', 'live-active');
+    btnLive.setAttribute('data-tip', '持续实时通话中：直接开口即可（点击挂断 · Option+L）');
+    dock.classList.add('active');
+    showBubble(
+      liveEngineMode === 'gemini-live'
+        ? '🟢 Gemini 4 Live 实时双向语音已连通！直接开口对话，随时可插话打断。'
+        : '🟢 持续实时流式通话已开启！无需按键，直接开口说话即可（支持边流式回复边播报与随时插话）。'
+    );
+  } catch (err) {
+    await stopLiveCall(true);
+    showBubble(`无法开启实时语音麦克风：${err.message}`, true);
+  }
+}
+
+async function stopLiveCall(silent = false) {
+  liveCallActive = false;
+  btnLive.classList.remove('recording', 'live-active');
+  btnLive.style.removeProperty('--vad-ring');
+  btnLive.setAttribute('data-tip', '持续实时流式通话 (免按键 · Option+L)');
+  dock.classList.remove('active');
+
+  if (liveMicProcessor) {
+    try { liveMicProcessor.disconnect(); } catch {}
+    liveMicProcessor = null;
+  }
+  if (liveMicStream) {
+    liveMicStream.getTracks().forEach((tr) => tr.stop());
+    liveMicStream = null;
+  }
+  if (liveMicCtx) {
+    try { await liveMicCtx.close(); } catch {}
+    liveMicCtx = null;
+  }
+  if (geminiLiveConnected || liveEngineMode === 'gemini-live') {
+    geminiLiveConnected = false;
+    await window.aetherAPI.stopGeminiLive();
+  }
+  stopAudio(true);
+  avatarMood = 'idle';
+  if (!silent) showBubble('已结束持续实时通话。');
+}
+
+function toggleLiveCall() {
+  if (liveCallActive) stopLiveCall();
+  else startLiveCall();
 }
 
 // --- Settings Modal ---
@@ -2264,7 +2769,14 @@ function openSettings() {
   cfgGeminiKey.value = config.geminiApiKey || '';
   cfgGeminiModel.value = config.geminiModel || 'gemini-2.5-flash';
   cfgGeminiBaseUrl.value = config.geminiBaseUrl || 'https://generativelanguage.googleapis.com';
+  if (cfgLiveUseNativeAudio) cfgLiveUseNativeAudio.checked = config.liveUseNativeAudio !== false;
+  if (cfgLiveVoiceName) cfgLiveVoiceName.value = config.liveVoiceName || 'Aoede';
   cfgTtsVoice.value = config.ttsVoice || 'clone:morgan';
+  if (cfgTtsSpeed) {
+    const spd = Number(config.ttsSpeed) || 1.0;
+    cfgTtsSpeed.value = String(spd);
+    if (ttsSpeedVal) ttsSpeedVal.textContent = spd.toFixed(2);
+  }
   cfgFishKey.value = config.fishApiKey || '';
   cfgFishRefId.value = config.fishReferenceId || '';
   cfgFishModel.value = config.fishModel || 's3-pro-free';
@@ -2314,6 +2826,9 @@ cfgAvatarScale.addEventListener('input', () => {
   const next = Number(cfgAvatarScale.value);
   scaleVal.textContent = next.toFixed(2);
 });
+cfgTtsSpeed?.addEventListener('input', () => {
+  if (ttsSpeedVal) ttsSpeedVal.textContent = Number(cfgTtsSpeed.value).toFixed(2);
+});
 
 btnSaveSettings.addEventListener('click', async () => {
   config = await window.aetherAPI.setConfig({
@@ -2322,7 +2837,10 @@ btnSaveSettings.addEventListener('click', async () => {
     geminiApiKey: cfgGeminiKey.value.trim(),
     geminiModel: cfgGeminiModel.value.trim() || 'gemini-2.5-flash',
     geminiBaseUrl: cfgGeminiBaseUrl.value.trim() || 'https://generativelanguage.googleapis.com',
+    liveUseNativeAudio: cfgLiveUseNativeAudio ? cfgLiveUseNativeAudio.checked : true,
+    liveVoiceName: cfgLiveVoiceName ? cfgLiveVoiceName.value : 'Aoede',
     ttsVoice: cfgTtsVoice.value,
+    ttsSpeed: cfgTtsSpeed ? Number(cfgTtsSpeed.value) : 1.0,
     fishApiKey: cfgFishKey.value.trim(),
     fishReferenceId: cfgFishRefId.value.trim(),
     fishModel: cfgFishModel.value,
@@ -2367,7 +2885,8 @@ btnToggleTts.addEventListener('click', async () => {
   syncTtsToggleBtn();
   if (!next) stopAudio();
 });
-btnStopAudio.addEventListener('click', stopAudio);
+btnStopAudio.addEventListener('click', () => stopAudio(true));
+btnLive?.addEventListener('click', toggleLiveCall);
 btnMic.addEventListener('click', toggleVoice);
 btnSend.addEventListener('click', handleSendText);
 textInput.addEventListener('mousedown', (e) => {
@@ -2554,12 +3073,13 @@ window.aetherAPI.onCursorPos((pt) => {
   cursorTarget = pt;
 });
 window.aetherAPI.onToggleVoice(() => toggleVoice());
+window.aetherAPI.onToggleLive(() => toggleLiveCall());
 window.aetherAPI.onOpenSettings(() => openSettings());
 
 // Foreground App Awareness (auto-switch to working pose when coding + 45m break reminder)
 let workSessionStart = Date.now();
 window.aetherAPI.onFrontAppChanged((appName) => {
-  if (!config.autoAppSense || avatarMood !== 'idle' || isRecording || pomoTimer) return;
+  if (!config.autoAppSense || avatarMood !== 'idle' || isRecording || liveCallActive || pomoTimer) return;
   const isCodingApp = /(Code|Cursor|Xcode|Terminal|iTerm|Antigravity|PyCharm|IntelliJ|WebStorm)/i.test(appName);
   if (isCodingApp && config.avatarType === 'builtin' && !DAILY_SCENES[config.morganOutfit]) {
     autoDailyActive = true;

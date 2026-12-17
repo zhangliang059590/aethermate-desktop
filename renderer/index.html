@@ -39,7 +39,10 @@
     <!-- Floating bottom control dock (2-row: always-visible input + compact tool bar) -->
     <div id="dock" class="dock interactive">
       <div class="dock-row dock-row-input">
-        <button id="btnMic" class="mic-btn" data-tip="语音对话 (Option+Space)">
+        <button id="btnLive" class="mic-btn live-btn" data-tip="持续实时流式通话 (免按键 · Option+L)">
+          <span class="mic-icon">📞</span>
+        </button>
+        <button id="btnMic" class="mic-btn" data-tip="单次语音 (Option+Space)">
           <span class="mic-icon">🎙️</span>
         </button>
         <input
@@ -83,7 +86,8 @@
             <label class="field">
               <span>Antigravity 模型</span>
               <select id="cfgAgyModel">
-                <option value="Gemini 4 Neon (Low)">Gemini 4 Neon (Low) — 最快响应（推荐语音）</option>
+                <option value="Gemini 4 Hydrogen (Low)">Gemini 4 Hydrogen (Low) — 极速实时流式（最低延迟）</option>
+                <option value="Gemini 4 Neon (Low)">Gemini 4 Neon (Low) — 快速高智商（推荐语音）</option>
                 <option value="Gemini 4 Neon (Medium)">Gemini 4 Neon (Medium) — 均衡</option>
                 <option value="Gemini 4 Carbon (Medium)">Gemini 4 Carbon (Medium) — 深度推理</option>
                 <option value="Claude Sonnet 5.5 (Medium)">Claude Sonnet 5.5 (Medium)</option>
@@ -103,6 +107,21 @@
             <label class="field">
               <span>Gemini Base URL（默认官方）</span>
               <input id="cfgGeminiBaseUrl" type="text" placeholder="https://generativelanguage.googleapis.com" />
+            </label>
+            <label class="field inline-field">
+              <input id="cfgLiveUseNativeAudio" type="checkbox" checked />
+              <span>持续通话启用 Gemini 4 Live 原生超低延迟音频流</span>
+            </label>
+            <label class="field">
+              <span>Gemini 4 Live 原生音色</span>
+              <select id="cfgLiveVoiceName">
+                <option value="Aoede">Aoede（清冷知性女声 · 推荐）</option>
+                <option value="Kore">Kore（明亮自然女声）</option>
+                <option value="Leda">Leda（温柔柔和女声）</option>
+                <option value="Zephyr">Zephyr（轻快灵动声线）</option>
+                <option value="Puck">Puck（自然活力男声）</option>
+                <option value="Charon">Charon（沉稳磁性男声）</option>
+              </select>
             </label>
           </div>
 
@@ -173,6 +192,11 @@
               <input id="cfgSfVoice" type="text" placeholder="FunAudioLLM/CosyVoice2-0.5B:anna" />
             </label>
           </div>
+
+          <label class="field">
+            <span>语速调节（<span id="ttsSpeedVal">1.00</span>x）</span>
+            <input id="cfgTtsSpeed" type="range" min="0.75" max="1.50" step="0.05" value="1.0" />
+          </label>
 
           <label class="field inline-field">
             <input id="cfgTtsEnabled" type="checkbox" checked />

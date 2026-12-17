@@ -99,6 +99,7 @@ for raw in sys.stdin:
             resp = {"ok": False, "error": f"ref audio missing: {ref_audio}"}
         else:
             lang = req.get("lang") or detect_lang(text)
+            req_speed = float(req.get("speed") or 1.35)
             # CRITICAL: Use x-vector speaker-embedding mode (ref_text=None) for cross-lingual CN/EN
             # so Japanese reference text never leaks Japanese phonology into Chinese/English!
             effective_ref_text = ref_text if lang == "Japanese" else None
@@ -109,7 +110,7 @@ for raw in sys.stdin:
                         ref_audio=ref_audio,
                         ref_text=effective_ref_text,
                         lang_code=lang,
-                        speed=1.35,
+                        speed=req_speed,
                         temperature=0.6,
                         top_p=0.85,
                         repetition_penalty=1.08,

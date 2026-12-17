@@ -26,6 +26,9 @@ const DEFAULT_CONFIG = {
   geminiApiKey: process.env.GEMINI_API_KEY || '',
   geminiBaseUrl: 'https://generativelanguage.googleapis.com',
   geminiModel: 'gemini-2.5-flash',
+  liveUseNativeAudio: true,
+  liveVoiceName: 'Aoede',
+  ttsSpeed: 1.0,
   persona:
     '你是《Fate/Grand Order》中的妖精国女王摩根（Morgan le Fay），现在以桌面虚拟伙伴兼得力同事的身份陪伴在御主的 Mac 桌面上。性格高贵冷艳、理性果断，偶尔流露护短与温柔。请根据用户使用的语言自动回复：用户说中文时用中文（称呼“御主”或“夫君”），用户说英语时用优雅克制的英语（称呼“Master”或“my husband”），保持简洁口语化（2~4 句话），既能语音闲聊，也能帮用户查资料、操作电脑和写代码。',
   ttsVoice: 'clone:morgan',
@@ -66,6 +69,16 @@ let asrPending = [];
 let ttsCloneProc = null;
 let ttsCloneReady = false;
 let ttsClonePending = [];
+
+// Persistent warm Antigravity stream-json session & Gemini 4 Live session
+let agyStreamProc = null;
+let agyStreamModel = '';
+let agyStreamBuf = '';
+let activeAgyTurn = null; // { streamId, fullText, cancelled, personaInjected }
+let agyPersonaSent = false;
+const cancelledStreams = new Set();
+let geminiLiveSession = null;
+let geminiLiveIdleTimer = null;
 
 function startTtsCloneWorker() {
   if (ttsCloneProc) return;
@@ -123,7 +136,7 @@ function synthesizeLocalMorganClone(text) {
     if (!ttsCloneProc || !ttsCloneProc.stdin.writable) {
       return resolve({ ok: false, error: '本地原声克隆服务未就绪' });
     }
-    const outPath = path.join(os.tmpdir(), `aethermate_morgan_${Date.now()}.wav`);
+    const outPath = path.join(os.tmpdir(), `aethermate_morgan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.wav`);
     const timer = setTimeout(() => {
       resolve({ ok: false, error: '本地原声克隆超时' });
     }, 45000);
@@ -141,7 +154,8 @@ function synthesizeLocalMorganClone(text) {
       try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
       resolve({ ok: false, error: res.error || 'clone failed' });
     });
-    ttsCloneProc.stdin.write(JSON.stringify({ text, out: outPath }) + '\n');
+    const userSpeed = Math.max(0.75, Math.min(1.5, Number(config.ttsSpeed) || 1.0));
+    ttsCloneProc.stdin.write(JSON.stringify({ text, out: outPath, speed: Number((1.35 * userSpeed).toFixed(2)) }) + '\n');
   });
 }
 
@@ -798,13 +812,16 @@ async function synthesizeSpeech(rawText) {
     const parts = rawSpec.split('|');
     const voice = parts[0] || 'zh-CN-XiaoxiaoNeural';
     let pitch = '+0Hz';
-    let rate = '+0%';
+    let baseRatePct = 0;
     for (const kv of parts.slice(1)) {
       if (kv.startsWith('pitch=')) pitch = kv.slice(6);
-      if (kv.startsWith('rate=')) rate = kv.slice(5);
+      if (kv.startsWith('rate=')) baseRatePct = parseInt(kv.slice(5), 10) || 0;
     }
+    const speedDeltaPct = Math.round(((Number(config.ttsSpeed) || 1.0) - 1.0) * 100);
+    const finalPct = Math.max(-45, Math.min(80, baseRatePct + speedDeltaPct));
+    const rate = `${finalPct >= 0 ? '+' : ''}${finalPct}%`;
 
-    const mp3File = path.join(os.tmpdir(), `aethermate_edge_${Date.now()}.mp3`);
+    const mp3File = path.join(os.tmpdir(), `aethermate_edge_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp3`);
     const okEdge = await new Promise((resolve) => {
       const pyBin = '/usr/bin/python3';
       const args = [
@@ -866,15 +883,459 @@ async function synthesizeSpeech(rawText) {
   });
 }
 
+// --- Persistent Warm Streaming Antigravity (agy stream-json) + Gemini SSE + Gemini 4 Live WebSocket ---
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function killWarmAgyStream() {
+  if (agyStreamProc) {
+    try { agyStreamProc.kill(); } catch {}
+    agyStreamProc = null;
+  }
+  agyStreamBuf = '';
+  activeAgyTurn = null;
+}
+
+function ensureWarmAgyStream() {
+  const agyBin = config.agyPath || path.join(os.homedir(), '.local', 'bin', 'agy');
+  if (!fs.existsSync(agyBin)) return null;
+  const desiredModel = config.agyModel || 'Gemini 4 Neon (Low)';
+  if (agyStreamProc && agyStreamProc.stdin && agyStreamProc.stdin.writable && agyStreamModel === desiredModel) {
+    return agyStreamProc;
+  }
+  killWarmAgyStream();
+
+  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands'];
+  if (desiredModel) {
+    args.push('--model', desiredModel);
+  }
+  if (config.agyConversationId) {
+    args.push('--conversation', config.agyConversationId);
+    agyPersonaSent = true;
+  } else {
+    agyPersonaSent = false;
+  }
+
+  const env = {
+    ...process.env,
+    PATH: `/opt/homebrew/bin:/usr/local/bin:${path.join(os.homedir(), '.local/bin')}:${process.env.PATH || ''}`,
+  };
+
+  const proc = spawn(agyBin, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  agyStreamProc = proc;
+  agyStreamModel = desiredModel;
+  agyStreamBuf = '';
+
+  proc.stdout.on('data', (chunk) => {
+    if (agyStreamProc !== proc) return;
+    agyStreamBuf += chunk.toString('utf8');
+    let idx;
+    while ((idx = agyStreamBuf.indexOf('\n')) >= 0) {
+      const line = agyStreamBuf.slice(0, idx).trim();
+      agyStreamBuf = agyStreamBuf.slice(idx + 1);
+      if (!line || !line.startsWith('{')) continue;
+      let ev;
+      try {
+        ev = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (ev.event === 'init' && ev.conversation_id) {
+        saveConfig({ agyConversationId: ev.conversation_id });
+      } else if (ev.event === 'step_update' && ev.step_update) {
+        const su = ev.step_update;
+        if (su.conversation_id && !config.agyConversationId) {
+          saveConfig({ agyConversationId: su.conversation_id });
+        }
+        if (activeAgyTurn && !activeAgyTurn.cancelled) {
+          if (su.step_type === 'agent_response' && su.text_delta) {
+            activeAgyTurn.fullText += su.text_delta;
+            sendToRenderer('chat:stream-delta', {
+              streamId: activeAgyTurn.streamId,
+              delta: su.text_delta,
+              fullText: activeAgyTurn.fullText,
+            });
+          }
+        }
+      } else if (ev.event === 'result' && ev.result) {
+        const r = ev.result;
+        if (r.conversation_id) {
+          saveConfig({ agyConversationId: r.conversation_id });
+        }
+        if (activeAgyTurn) {
+          const turn = activeAgyTurn;
+          activeAgyTurn = null;
+          if (!turn.cancelled) {
+            const finalText = (turn.fullText || String(r.response || '')).trim();
+            if (r.status === 'SUCCESS') {
+              sendToRenderer('chat:stream-done', {
+                streamId: turn.streamId,
+                ok: true,
+                text: finalText,
+              });
+            } else {
+              sendToRenderer('chat:stream-done', {
+                streamId: turn.streamId,
+                ok: false,
+                error: r.error || `agy 状态: ${r.status}`,
+              });
+            }
+          }
+        }
+      }
+    }
+  });
+
+  proc.stderr.on('data', (chunk) => {
+    const msg = chunk.toString('utf8').trim();
+    if (msg && !msg.includes('Invalid "unsandboxed"')) {
+      console.warn('[agy-stream stderr]', msg.slice(0, 260));
+    }
+  });
+
+  proc.on('close', (code) => {
+    if (agyStreamProc === proc) {
+      agyStreamProc = null;
+      if (activeAgyTurn && !activeAgyTurn.cancelled) {
+        const turn = activeAgyTurn;
+        activeAgyTurn = null;
+        sendToRenderer('chat:stream-done', {
+          streamId: turn.streamId,
+          ok: Boolean(turn.fullText.trim()),
+          text: turn.fullText.trim(),
+          error: turn.fullText.trim() ? '' : `agy 流式会话退出 (${code})`,
+        });
+      }
+    }
+  });
+
+  return proc;
+}
+
+async function streamGeminiSSE({ streamId, text, audioBase64, audioMimeType }) {
+  const apiKey = (config.geminiApiKey || '').trim();
+  if (!apiKey) {
+    sendToRenderer('chat:stream-done', {
+      streamId,
+      ok: false,
+      error: '请先在设置面板中填写 Gemini API Key，或切换到「Antigravity 直连」模式。',
+    });
+    return;
+  }
+  const base = (config.geminiBaseUrl || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '');
+  const model = (config.geminiModel || 'gemini-2.5-flash').trim();
+  const url = `${base}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+
+  const parts = [];
+  if (audioBase64) {
+    parts.push({ inlineData: { mimeType: audioMimeType || 'audio/wav', data: audioBase64 } });
+    parts.push({ text: text || '请直接听取上面的语音内容，并用自然口语化回复用户。' });
+  } else {
+    parts.push({ text });
+  }
+  const nextContents = [...geminiHistory.slice(-16), { role: 'user', parts }];
+  const payload = {
+    systemInstruction: { parts: [{ text: config.persona || DEFAULT_CONFIG.persona }] },
+    contents: nextContents,
+    generationConfig: { temperature: 0.7, maxOutputTokens: 1024 },
+  };
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok || !res.body) {
+      const errData = await res.json().catch(() => ({}));
+      sendToRenderer('chat:stream-done', {
+        streamId,
+        ok: false,
+        error: `Gemini API 错误: ${errData?.error?.message || `HTTP ${res.status}`}`,
+      });
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = '';
+    let fullText = '';
+
+    while (true) {
+      if (cancelledStreams.has(streamId)) {
+        try { await reader.cancel(); } catch {}
+        return;
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = sseBuf.indexOf('\n')) >= 0) {
+        const line = sseBuf.slice(0, idx).trim();
+        sseBuf = sseBuf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(jsonStr);
+          const delta = (parsed?.candidates?.[0]?.content?.parts || [])
+            .map((p) => p.text || '')
+            .join('');
+          if (delta) {
+            fullText += delta;
+            sendToRenderer('chat:stream-delta', { streamId, delta, fullText });
+          }
+        } catch {
+          // ignore malformed chunk
+        }
+      }
+    }
+
+    const trimmed = fullText.trim();
+    if (!trimmed) {
+      sendToRenderer('chat:stream-done', { streamId, ok: false, error: 'Gemini 返回了空回复。' });
+      return;
+    }
+    geminiHistory.push({ role: 'user', parts: [{ text: text || '[语音输入]' }] });
+    geminiHistory.push({ role: 'model', parts: [{ text: trimmed }] });
+    if (geminiHistory.length > 24) geminiHistory = geminiHistory.slice(-24);
+    sendToRenderer('chat:stream-done', { streamId, ok: true, text: trimmed });
+  } catch (err) {
+    if (!cancelledStreams.has(streamId)) {
+      sendToRenderer('chat:stream-done', { streamId, ok: false, error: `请求 Gemini 失败: ${err.message}` });
+    }
+  }
+}
+
+async function runStreamingChatTurn({ streamId, text = '', audioBase64 = '', audioMimeType = '' }) {
+  cancelledStreams.delete(streamId);
+  if (config.backendMode === 'gemini') {
+    streamGeminiSSE({ streamId, text, audioBase64, audioMimeType });
+    return { ok: true, started: true };
+  }
+
+  let userPromptText = text.trim();
+  if (!userPromptText && audioBase64) {
+    // Fast local Apple Silicon Whisper transcription (~200ms when warm!)
+    const asrRes = await transcribeWavBase64(audioBase64);
+    if (cancelledStreams.has(streamId)) return { ok: true, cancelled: true };
+    if (asrRes.ok && (asrRes.text || '').trim()) {
+      userPromptText = asrRes.text.trim();
+      sendToRenderer('chat:user-transcript', { streamId, text: userPromptText, language: asrRes.language });
+    } else {
+      // Fallback to native agy audio reading if Whisper missed or returned empty
+      const res = await callAntigravity('', audioBase64);
+      if (cancelledStreams.has(streamId)) return { ok: true, cancelled: true };
+      if (res.ok) {
+        sendToRenderer('chat:stream-delta', { streamId, delta: res.text, fullText: res.text });
+        sendToRenderer('chat:stream-done', { streamId, ok: true, text: res.text });
+      } else {
+        sendToRenderer('chat:stream-done', { streamId, ok: false, error: res.error || '语音识别为空' });
+      }
+      return { ok: true, started: true };
+    }
+  }
+
+  if (!userPromptText) {
+    sendToRenderer('chat:stream-done', { streamId, ok: false, error: '未听清刚才的语音，请再说一遍。' });
+    return { ok: false, error: 'empty' };
+  }
+
+  // If a previous turn is still generating (e.g., user barged in!), restart warm stream cleanly
+  if (activeAgyTurn) {
+    activeAgyTurn.cancelled = true;
+    killWarmAgyStream();
+  }
+
+  const proc = ensureWarmAgyStream();
+  if (!proc || !proc.stdin.writable) {
+    sendToRenderer('chat:stream-done', { streamId, ok: false, error: '无法启动 Antigravity CLI 流式会话' });
+    return { ok: false };
+  }
+
+  const header = !agyPersonaSent
+    ? `[桌面实时语音伴侣模式]\n人设：${config.persona || DEFAULT_CONFIG.persona}\n要求：你的回复正在通过流式语音实时朗读，请自然、口语化、简短干练（通常 1~3 句话，除非用户要求写代码或详细分析），直接以角色身份开口，不要输出舞台括号动作或多余前缀。\n\n`
+    : '';
+  agyPersonaSent = true;
+
+  activeAgyTurn = { streamId, fullText: '', cancelled: false };
+  const ndjson = JSON.stringify({
+    event: 'user',
+    message: { content: `${header}${userPromptText}` },
+  });
+  proc.stdin.write(ndjson + '\n');
+  return { ok: true, started: true };
+}
+
+// --- Native Gemini 4 Live WebSocket Bidirectional Real-Time Voice (@google/genai v1beta) ---
+function resetGeminiLiveIdleTimer() {
+  if (geminiLiveIdleTimer) clearTimeout(geminiLiveIdleTimer);
+  // Close cleanly at 112s before server's 120s 1008 inactivity timeout; renderer auto-reconnects on next speech
+  geminiLiveIdleTimer = setTimeout(() => {
+    stopGeminiLiveSession('idle-timeout');
+  }, 112000);
+}
+
+async function stopGeminiLiveSession(reason = 'stopped') {
+  if (geminiLiveIdleTimer) {
+    clearTimeout(geminiLiveIdleTimer);
+    geminiLiveIdleTimer = null;
+  }
+  const sess = geminiLiveSession;
+  geminiLiveSession = null;
+  if (sess) {
+    try { sess.close(); } catch {}
+    sendToRenderer('gemini-live:status', { connected: false, reason });
+  }
+  return { ok: true };
+}
+
+async function startGeminiLiveSession() {
+  const apiKey = (config.geminiApiKey || '').trim();
+  if (!apiKey) {
+    return { ok: false, error: '未填写 Gemini API Key，自动使用 Antigravity 免 Key 实时流式语音' };
+  }
+  await stopGeminiLiveSession('reconnecting');
+  try {
+    const { GoogleGenAI } = require('@google/genai');
+    const baseUrl = (config.geminiBaseUrl || '').trim().replace(/\/+$/, '');
+    const httpOptions = { apiVersion: 'v1beta' };
+    if (baseUrl && baseUrl !== 'https://generativelanguage.googleapis.com') {
+      httpOptions.baseUrl = baseUrl;
+    }
+    const ai = new GoogleGenAI({ apiKey, httpOptions });
+    const liveModel = (config.geminiModel || '').includes('live') ? config.geminiModel.trim() : 'gemini-4-live';
+    const voiceName = (config.liveVoiceName || 'Aoede').trim();
+
+    const session = await ai.live.connect({
+      model: liveModel,
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        systemInstruction: {
+          parts: [{ text: config.persona || DEFAULT_CONFIG.persona }],
+        },
+      },
+      callbacks: {
+        onopen: () => {
+          sendToRenderer('gemini-live:status', { connected: true, model: liveModel, voice: voiceName });
+        },
+        onmessage: (response) => {
+          resetGeminiLiveIdleTimer();
+          if (response?.goAway) {
+            sendToRenderer('gemini-live:status', { connected: false, reason: 'go-away' });
+            stopGeminiLiveSession('go-away');
+            return;
+          }
+          const content = response?.serverContent;
+          if (!content) return;
+          if (content.modelTurn?.parts) {
+            for (const part of content.modelTurn.parts) {
+              if (part.inlineData?.data) {
+                sendToRenderer('gemini-live:pcm24k', part.inlineData.data);
+              }
+            }
+          }
+          if (content.inputTranscription?.text) {
+            sendToRenderer('gemini-live:input-transcript', content.inputTranscription.text);
+          }
+          if (content.outputTranscription?.text) {
+            sendToRenderer('gemini-live:output-transcript', content.outputTranscription.text);
+          }
+          if (content.interrupted) {
+            sendToRenderer('gemini-live:interrupted');
+          }
+          if (content.turnComplete) {
+            sendToRenderer('gemini-live:turn-complete');
+          }
+        },
+        onerror: (err) => {
+          console.warn('[gemini-live] error:', err?.message || err);
+          sendToRenderer('gemini-live:status', { connected: false, error: err?.message || 'Live WebSocket 错误' });
+        },
+        onclose: (ev) => {
+          if (geminiLiveSession === session) geminiLiveSession = null;
+          sendToRenderer('gemini-live:status', { connected: false, code: ev?.code, reason: ev?.reason || 'closed' });
+        },
+      },
+    });
+    geminiLiveSession = session;
+    resetGeminiLiveIdleTimer();
+    return { ok: true, model: liveModel, voice: voiceName };
+  } catch (err) {
+    return { ok: false, error: `Gemini 4 Live 连接失败: ${err.message}` };
+  }
+}
+
 // --- IPC Registration ---
 ipcMain.handle('config:get', () => loadConfig());
-ipcMain.handle('config:set', (_e, patch) => saveConfig(patch));
+ipcMain.handle('config:set', (_e, patch) => {
+  const prevModel = config.agyModel;
+  const next = saveConfig(patch);
+  if (patch && patch.agyModel && patch.agyModel !== prevModel) {
+    killWarmAgyStream();
+    if (next.backendMode === 'antigravity') ensureWarmAgyStream();
+  }
+  return next;
+});
 ipcMain.on('app:quit', () => app.quit());
 
 ipcMain.handle('chat:reset', () => {
   geminiHistory = [];
   saveConfig({ agyConversationId: '' });
+  killWarmAgyStream();
+  if (config.backendMode === 'antigravity') ensureWarmAgyStream();
   return { ok: true };
+});
+
+ipcMain.handle('chat:stream-start', async (_e, payload) => {
+  return runStreamingChatTurn(payload || {});
+});
+
+ipcMain.on('chat:stream-cancel', (_e, streamId) => {
+  if (streamId) cancelledStreams.add(streamId);
+  if (activeAgyTurn && (!streamId || activeAgyTurn.streamId === streamId)) {
+    activeAgyTurn.cancelled = true;
+    killWarmAgyStream();
+    ensureWarmAgyStream();
+  }
+});
+
+ipcMain.handle('gemini-live:start', async () => startGeminiLiveSession());
+ipcMain.handle('gemini-live:stop', async () => stopGeminiLiveSession('user-stop'));
+ipcMain.on('gemini-live:audio', (_e, base64Pcm16k) => {
+  if (!geminiLiveSession || !base64Pcm16k) return;
+  resetGeminiLiveIdleTimer();
+  try {
+    geminiLiveSession.sendRealtimeInput({
+      audio: { data: base64Pcm16k, mimeType: 'audio/pcm;rate=16000' },
+    });
+  } catch (e) {
+    console.warn('[gemini-live] send audio failed:', e.message);
+  }
+});
+ipcMain.on('gemini-live:audio-end', () => {
+  if (!geminiLiveSession) return;
+  resetGeminiLiveIdleTimer();
+  try {
+    geminiLiveSession.sendRealtimeInput({ audioStreamEnd: true });
+  } catch {}
+});
+ipcMain.on('gemini-live:text', (_e, text) => {
+  if (!geminiLiveSession || !text) return;
+  resetGeminiLiveIdleTimer();
+  try {
+    geminiLiveSession.sendRealtimeInput({ text });
+  } catch {}
 });
 
 ipcMain.handle('asr:transcribe', async (_e, base64Wav) => {
@@ -990,13 +1451,23 @@ ipcMain.on('window:set-scale', (_e, scale) => {
 app.whenReady().then(() => {
   createWindow();
   createTray();
+  startAsrWorker();
   if ((config.ttsVoice || 'clone:morgan') === 'clone:morgan') {
     startTtsCloneWorker();
+  }
+  if ((config.backendMode || 'antigravity') === 'antigravity') {
+    ensureWarmAgyStream();
   }
   globalShortcut.register('Alt+Space', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.webContents.send('toggle-voice');
+    }
+  });
+  globalShortcut.register('Alt+L', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.webContents.send('toggle-live');
     }
   });
   globalShortcut.register('Alt+H', () => {
@@ -1012,6 +1483,8 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  stopGeminiLiveSession('app-quit');
+  killWarmAgyStream();
   if (asrProc) {
     try { asrProc.kill(); } catch {}
     asrProc = null;

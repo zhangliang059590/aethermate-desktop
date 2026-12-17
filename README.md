@@ -4,10 +4,14 @@
 
 ## 核心特性
 
+- **持续实时流式语音通话（📞 免按键 VAD + 边流式生成边播报 + 随时打断 Barge-in）**
+  - 点击输入栏 **`📞`（或按 `Option + L`）** 一键进入**持续实时对话模式**：自适应回声抑制 VAD 自动感知开口与停顿，无需反复点击麦克风；说话中途随时开口即可毫秒级打断角色播报。
+  - **Antigravity 常驻热流式会话（免 Key）**：底层常驻 `agy --input-format stream-json --output-format stream-json` 热进程 + 内存常驻 `faster-whisper`，气泡逐字流式吐出，首句抵达即刻并行送入摩根原声克隆流式开口。
+  - **Gemini 4 Live 原生双向音频流（`gemini-4-live` WebSocket）**：配置 `GEMINI_API_KEY` 后可直连 `@google/genai` `v1beta` `gemini-4-live` 实时 16kHz→24kHz PCM 双向语音流，支持 `Aoede` / `Kore` / `Leda` 等多款原生音色与 `0.75x ~ 1.50x` 语速调节。
 - **双对话大脑（中/英双语自动跟随）**
-  - **Antigravity (`agy`) 直连（默认免 Key）**：原生多模态直接听取麦克风 WAV 音频，既能日常语音陪伴，也能查资料、写代码、操作电脑。
-  - **Gemini API 直连**：支持自定义 `GEMINI_API_KEY`、模型与 Base URL，支持原生音频直传。
-- **多引擎流式语音合成（分句预取 + 随时打断 Barge-in）**
+  - **Antigravity (`agy`) 直连（默认免 Key）**：既能持续实时语音陪伴，也能查资料、写代码、操作电脑。
+  - **Gemini API 直连**：支持自定义 `GEMINI_API_KEY`、SSE 流式输出与 Gemini 4 Live 原生语音。
+- **多引擎流式语音合成（分句预取 + 语速微调 + 随时打断）**
   - 本机 Apple Silicon MLX `Qwen3-TTS-1.7B-Base-4bit` 摩根原声零样本克隆（`tts_clone_worker.py`）
   - 国内直连 **MiniMax 海螺语音 (`speech-02-turbo`)** & **硅基流动 (`CosyVoice2-0.5B`)**
   - **Fish Audio** 云端克隆 & **Edge 神经网络语音** / macOS 原生离线兜底
@@ -17,7 +21,8 @@
   - 完整 Three.js 3D 骨骼引擎：支持拖入 `.vrm` / `.fbx` / `.glb` 模型，带 3D 端茶杯/捧魔导书动作、`SpringBone` 物理微风与 360° 旋转
   - 内置 **🍅 25 分钟专注番茄钟**、**🌧️ Web Audio 温暖雨声白噪音**、**前台写代码自动陪办公 & 久坐提醒**
 - **快捷键**
-  - `Option + Space`：全局开始 / 结束语音对话
+  - `Option + L`：开启 / 挂断**持续实时流式语音通话**（免按键连续对话）
+  - `Option + Space`：单次开始 / 结束语音发送
   - `Option + H`：全局一键隐藏 / 唤出桌宠
   - `Cmd + 滚轮`（在角色上）：平滑缩放大小
 
