@@ -1,0 +1,17 @@
+# Dependencies & virtualenvs
+node_modules/
+.venv-tts/
+.venv-3d/
+Hunyuan3D-2/
+
+# Build outputs & temp audio
+dist/
+*.tmp_mic_*.wav
+.tmp_mic_*.wav
+.DS_Store
+
+# Heavy intermediate 3D build scratch & raw demo VRMs
+assets/morgan_3d_build/*.png
+assets/morgan_3d_build/*.glb
+assets/demo_vrm.vrm
+assets/morgan_3d.vrm

@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AetherMate</title>
+  <link rel="stylesheet" href="./style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "../node_modules/three/build/three.module.js",
+        "three/addons/": "../node_modules/three/examples/jsm/",
+        "@pixiv/three-vrm": "../node_modules/@pixiv/three-vrm/lib/three-vrm.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <!-- Top floating speech bubble (pure text only) -->
+    <div id="bubble" class="bubble interactive hidden">
+      <div id="bubbleText" class="bubble-text"></div>
+    </div>
+
+    <!-- 3D / 2D Avatar Stage -->
+    <div id="stage" class="stage">
+      <div id="pomoBadge" class="pomo-badge interactive hidden" title="点击结束番茄钟">🍅 25:00</div>
+      <canvas id="glCanvas"></canvas>
+      <div id="imageStage" class="image-stage hidden">
+        <canvas id="morganCanvas" width="1024" height="1024" class="hidden"></canvas>
+        <img id="avatarImage" alt="Custom Avatar" class="hidden" />
+        <div id="imageAura" class="image-aura"></div>
+      </div>
+      <div id="dropOverlay" class="drop-overlay hidden">
+        <span>松开导入 3D/2D 形象 (.vrm / .fbx / .glb / .png)</span>
+      </div>
+    </div>
+
+    <!-- Floating bottom control dock (2-row: always-visible input + compact tool bar) -->
+    <div id="dock" class="dock interactive">
+      <div class="dock-row dock-row-input">
+        <button id="btnMic" class="mic-btn" data-tip="语音对话 (Option+Space)">
+          <span class="mic-icon">🎙️</span>
+        </button>
+        <input
+          id="textInput"
+          class="text-input"
+          type="text"
+          placeholder="输入文字回车发送…"
+          autocomplete="off"
+        />
+        <button id="btnSend" class="icon-btn send-btn" data-tip="发送文字">➤</button>
+      </div>
+      <div class="dock-row dock-row-tools">
+        <button id="btnDrag" class="icon-btn drag-handle" data-tip="拖动桌宠位置">⠿</button>
+        <button id="btnStopAudio" class="icon-btn hidden" data-tip="停止当前语音">⏹</button>
+        <button id="btnToggleTts" class="icon-btn" data-tip="语音播报开关（默认开启）">🔊</button>
+        <button id="btnAction" class="icon-btn" data-tip="FGO 摩根互动动作">✨</button>
+        <button id="btnOutfit" class="icon-btn" data-tip="切换 8 套立绘与日常场景">👗</button>
+        <button id="btnPomo" class="icon-btn" data-tip="25分钟专注番茄钟">🍅</button>
+        <button id="btnAmbient" class="icon-btn" data-tip="雨声/白噪音开关">🌧️</button>
+        <button id="btnSettings" class="icon-btn" data-tip="设置与导入 3D 模型">⚙️</button>
+      </div>
+    </div>
+
+    <!-- Settings Drawer -->
+    <div id="settingsModal" class="modal interactive hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>AetherMate 设置</h3>
+          <button id="btnCloseSettings" class="mini-btn">✕</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">
+            <span>对话大脑模式</span>
+            <select id="cfgBackendMode">
+              <option value="antigravity">Antigravity 直连（直接和我对话 + 操作电脑/开发，免 Key）</option>
+              <option value="gemini">Gemini API 直连（支持原生语音直传 + 自定义 Key）</option>
+            </select>
+          </label>
+
+          <div id="agyFields" class="field-group">
+            <label class="field">
+              <span>Antigravity 模型</span>
+              <select id="cfgAgyModel">
+                <option value="Gemini 4 Neon (Low)">Gemini 4 Neon (Low) — 最快响应（推荐语音）</option>
+                <option value="Gemini 4 Neon (Medium)">Gemini 4 Neon (Medium) — 均衡</option>
+                <option value="Gemini 4 Carbon (Medium)">Gemini 4 Carbon (Medium) — 深度推理</option>
+                <option value="Claude Sonnet 5.5 (Medium)">Claude Sonnet 5.5 (Medium)</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="geminiFields" class="field-group hidden">
+            <label class="field">
+              <span>Gemini API Key</span>
+              <input id="cfgGeminiKey" type="password" placeholder="AIza..." />
+            </label>
+            <label class="field">
+              <span>Gemini 模型名</span>
+              <input id="cfgGeminiModel" type="text" placeholder="gemini-2.5-flash" />
+            </label>
+            <label class="field">
+              <span>Gemini Base URL（默认官方）</span>
+              <input id="cfgGeminiBaseUrl" type="text" placeholder="https://generativelanguage.googleapis.com" />
+            </label>
+          </div>
+
+          <label class="field">
+            <span>语音音色（本地 FGO 摩根原声克隆 / Fish Audio / 微软神经网络）</span>
+            <select id="cfgTtsVoice">
+              <option value="clone:morgan">FGO 摩根原声克隆（石川由依 · 本机 1.7B MLX 免费）</option>
+              <option value="minimax:custom">MiniMax 海螺语音（国内直连 · 情感最强）</option>
+              <option value="siliconflow:custom">硅基流动 CosyVoice2（国内直连 · 注册送额度）</option>
+              <option value="fish:custom">Fish Audio 云端克隆声线（需填 Key 与模型 ID）</option>
+              <option value="edge:zh-CN-XiaoxiaoNeural|pitch=-4Hz|rate=-3%">摩根清冷御姐（晓晓·微低频优雅女声 · 免 Key）</option>
+              <option value="edge:ja-JP-NanamiNeural|pitch=-6Hz|rate=-5%">日语高冷女王（Nanami · FGO 风格日语）</option>
+              <option value="edge:zh-CN-XiaoxiaoNeural|pitch=+0Hz|rate=+0%">晓晓（温柔自然女声 · Edge Neural）</option>
+              <option value="edge:zh-CN-XiaoyiNeural|pitch=+0Hz|rate=+2%">晓伊（灵动二次元女声 · Edge Neural）</option>
+              <option value="edge:zh-TW-HsiaoYuNeural|pitch=-2Hz|rate=-2%">晓雨（温婉知性女声 · Edge Neural）</option>
+              <option value="edge:zh-CN-YunxiNeural|pitch=+0Hz|rate=+0%">云希（清爽阳光男声 · Edge Neural）</option>
+              <option value="edge:zh-CN-YunjianNeural|pitch=-2Hz|rate=+0%">云健（磁性沉稳男声 · Edge Neural）</option>
+              <option value="edge:zh-CN-YunyangNeural|pitch=+0Hz|rate=+0%">云扬（专业低音男声 · Edge Neural）</option>
+              <option value="macos:Tingting">婷婷（macOS 离线兜底）</option>
+            </select>
+          </label>
+
+          <div id="fishFields" class="field-group hidden">
+            <label class="field">
+              <span>Fish Audio API Key（在 fish.audio/app/api-keys 获取）</span>
+              <input id="cfgFishKey" type="password" placeholder="粘贴你的 Fish Audio API Key" />
+            </label>
+            <label class="field">
+              <span>声线模型 ID / Reference ID（在 fish.audio 搜「fgo摩根」复制网址末尾 ID）</span>
+              <input id="cfgFishRefId" type="text" placeholder="例如：933563129e564b19a115bedd57b7406a" />
+            </label>
+            <label class="field">
+              <span>Fish Audio 模型版本</span>
+              <select id="cfgFishModel">
+                <option value="s3-pro-free">s3-pro-free（免费体验版 · $0）</option>
+                <option value="s3-pro">s3-pro（正式付费版 · 最快低延迟）</option>
+                <option value="s2.1-pro-free">s2.1-pro-free（免费体验版）</option>
+                <option value="s2-pro">s2-pro（均衡稳定）</option>
+              </select>
+            </label>
+            <div class="btn-row">
+              <button id="btnTestFish" type="button" class="sec-btn">🔊 试听 Fish Audio 声线</button>
+            </div>
+          </div>
+
+          <div id="minimaxFields" class="field-group hidden">
+            <label class="field">
+              <span>MiniMax API Key（platform.minimaxi.com 获取）</span>
+              <input id="cfgMinimaxKey" type="password" placeholder="粘贴 MiniMax API Key" />
+            </label>
+            <label class="field">
+              <span>MiniMax Group ID（可选）</span>
+              <input id="cfgMinimaxGroup" type="text" placeholder="选填 Group ID" />
+            </label>
+            <label class="field">
+              <span>音色 Voice ID（默认御姐，或填克隆后的摩根 ID）</span>
+              <input id="cfgMinimaxVoice" type="text" placeholder="female-yujie" />
+            </label>
+          </div>
+
+          <div id="siliconflowFields" class="field-group hidden">
+            <label class="field">
+              <span>硅基流动 API Key（cloud.siliconflow.cn 获取）</span>
+              <input id="cfgSfKey" type="password" placeholder="sk-..." />
+            </label>
+            <label class="field">
+              <span>CosyVoice2 音色 ID（系统音色或克隆后的 URI）</span>
+              <input id="cfgSfVoice" type="text" placeholder="FunAudioLLM/CosyVoice2-0.5B:anna" />
+            </label>
+          </div>
+
+          <label class="field inline-field">
+            <input id="cfgTtsEnabled" type="checkbox" checked />
+            <span>开启语音朗读与实时口型同步</span>
+          </label>
+
+          <label class="field inline-field">
+            <input id="cfgAutoAppSense" type="checkbox" checked />
+            <span>感知前台应用（写代码自动陪办公 / 久坐提醒喝水）</span>
+          </label>
+
+          <label class="field inline-field">
+            <input id="cfgWindowPerch" type="checkbox" />
+            <span>吸附到前台窗口顶边（Desktop Mate 坐边模式）</span>
+          </label>
+
+          <label class="field">
+            <span>FGO 摩根形象与日常姿态（4 套官方灵基 + 4 套日常场景）</span>
+            <select id="cfgMorganOutfit">
+              <option value="stage2">第二再临 · 妖精女王（含 13 种官方差分表情）</option>
+              <option value="winter">简易灵衣 · 冬之女王（高冠黑面纱）</option>
+              <option value="stage3">第三再临 · 王冠执枪（女王王冠）</option>
+              <option value="stage1">第一再临 · 银发礼服（蓝结轻纱）</option>
+              <option value="daily:reading">日常 · 优雅看书（研读魔导书）</option>
+              <option value="daily:tea">日常 · 午后红茶（精致茶杯）</option>
+              <option value="daily:coffee">日常 · 捧咖啡杯小憩（温柔微笑）</option>
+              <option value="daily:working">日常 · 托腮办公（执笔思考）</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>整体大小（<span id="scaleVal">1.00</span>x，也可在角色上 Cmd+滚轮 缩放）</span>
+            <input id="cfgAvatarScale" type="range" min="0.35" max="2.0" step="0.05" value="1.0" />
+          </label>
+
+          <label class="field">
+            <span>自定义角色人设（Persona）</span>
+            <textarea id="cfgPersona" rows="3"></textarea>
+          </label>
+
+          <div class="btn-row">
+            <button id="btnPickVrm" class="sec-btn">导入 .vrm / .fbx / .glb / 图片</button>
+            <button id="btnUse3dMorgan" class="sec-btn">真 3D 骨骼摩根</button>
+            <button id="btnUseBuiltin" class="sec-btn">FGO 摩根立绘</button>
+            <button id="btnResetChat" class="sec-btn">新对话</button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="btnQuitApp" type="button" class="sec-btn" style="color:#ff9eb1;border-color:rgba(255,120,145,0.35);">退出程序</button>
+          <button id="btnSaveSettings" class="primary-btn">保存设置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

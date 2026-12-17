@@ -1,0 +1,18 @@
+{
+  "name": "aethermate-desktop",
+  "version": "1.0.0",
+  "description": "macOS transparent 3D VRM desktop avatar companion powered by Antigravity (agy) and Gemini API with neural voice chat",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:mac": "./build_mac_app.sh"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.3.6",
+    "msedge-tts": "^1.3.1",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5"
+  }
+}

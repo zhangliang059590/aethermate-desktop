@@ -1,0 +1,504 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+html, body, #app {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  color: #f4f7ff;
+}
+
+#app {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Stage (sits cleanly between top bubble and bottom dock — bubble NEVER covers character!) */
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+#glCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.image-stage {
+  position: relative;
+  width: 94%;
+  height: 98%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  perspective: 900px;
+}
+
+.image-stage img,
+.image-stage canvas {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  transform-origin: center bottom;
+  will-change: transform;
+}
+
+@media (max-width: 280px) {
+  .dock {
+    margin: 0 6px 6px;
+    padding: 5px 6px;
+    gap: 4px;
+  }
+  .mic-btn {
+    width: 26px;
+    height: 26px;
+    font-size: 12px;
+  }
+  .icon-btn {
+    width: 24px;
+    height: 24px;
+    font-size: 12px;
+  }
+  .text-input {
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+}
+
+.image-aura {
+  position: absolute;
+  bottom: 10px;
+  width: 220px;
+  height: 44px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(125, 195, 255, 0.45), rgba(140, 120, 255, 0.16) 55%, transparent 75%);
+  filter: blur(10px);
+  z-index: -1;
+  transition: background 0.35s ease, transform 0.1s ease-out;
+}
+
+@keyframes floatIdle {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-7px); }
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 16px;
+  border-radius: 22px;
+  border: 2px dashed rgba(139, 180, 255, 0.9);
+  background: rgba(16, 20, 34, 0.72);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: #dbe8ff;
+  z-index: 30;
+}
+
+/* Speech Bubble (flex item above stage — never overlaps character's face!) */
+.bubble {
+  position: relative;
+  flex: 0 0 auto;
+  margin: 6px 10px 0;
+  max-height: 112px;
+  padding: 7px 11px;
+  border-radius: 14px;
+  background: rgba(17, 21, 33, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32);
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  animation: fadeUp 0.18s ease-out;
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.bubble-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(102, 153, 255, 0.22);
+  color: #b7d1ff;
+  border: 1px solid rgba(136, 179, 255, 0.28);
+}
+
+.badge.gemini {
+  background: rgba(168, 120, 255, 0.22);
+  color: #dec7ff;
+  border-color: rgba(190, 150, 255, 0.3);
+}
+
+.bubble-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.bubble-text {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #eef3ff;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+/* Bottom Dock (2 compact rows: input always visible + tool buttons below) */
+.dock {
+  position: relative;
+  margin: 0 10px 8px;
+  padding: 6px 8px;
+  border-radius: 18px;
+  background: rgba(18, 22, 34, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  z-index: 20;
+  opacity: 0.78;
+  transition: opacity 0.2s ease, border-color 0.2s ease;
+}
+
+.dock-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+}
+
+.dock-row-tools {
+  justify-content: space-around;
+  gap: 2px;
+  padding: 0;
+}
+
+.dock-row-tools .icon-btn {
+  width: 24px;
+  height: 24px;
+  font-size: 12.5px;
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 8px;
+}
+
+.dock:hover,
+.dock:focus-within,
+.dock.active {
+  opacity: 1;
+  border-color: rgba(140, 180, 255, 0.38);
+}
+
+.icon-btn, .mini-btn {
+  border: none;
+  background: transparent;
+  color: #d6e0f5;
+  cursor: pointer;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.mini-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+}
+
+.icon-btn:hover, .mini-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.drag-handle {
+  cursor: grab;
+  color: #8fa0c2;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.mic-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(130, 175, 255, 0.35);
+  background: linear-gradient(135deg, rgba(84, 130, 255, 0.35), rgba(145, 95, 255, 0.35));
+  color: #fff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+
+.mic-btn:hover {
+  transform: scale(1.06);
+}
+
+.mic-btn.recording {
+  background: linear-gradient(135deg, #ff4d6d, #ff7a59);
+  border-color: rgba(255, 160, 175, 0.8);
+  animation: micPulse 1.1s infinite;
+}
+
+@keyframes micPulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 84, 118, 0.65); }
+  70% { box-shadow: 0 0 0 11px rgba(255, 84, 118, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 84, 118, 0); }
+}
+
+.text-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  padding: 6px 11px;
+  color: #f5f8ff;
+  font-size: 12.5px;
+  outline: none;
+  user-select: text;
+}
+
+.text-input:focus {
+  border-color: rgba(130, 175, 255, 0.55);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.text-input::placeholder {
+  color: rgba(210, 222, 245, 0.5);
+}
+
+/* Settings Modal */
+.modal {
+  position: absolute;
+  inset: 12px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal-card {
+  width: 100%;
+  max-height: 100%;
+  border-radius: 18px;
+  background: rgba(16, 20, 32, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(22px);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-header, .modal-footer {
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.modal-footer {
+  border-bottom: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.modal-header h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.modal-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #b9c7e2;
+}
+
+.inline-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: #e4ecff;
+}
+
+.field input[type="text"],
+.field input[type="password"],
+.field select,
+.field textarea {
+  width: 100%;
+  background: rgba(10, 13, 22, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9px;
+  padding: 7px 9px;
+  color: #f4f7ff;
+  font-size: 12px;
+  outline: none;
+  user-select: text;
+}
+
+.field textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+
+.btn-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sec-btn, .primary-btn {
+  border: none;
+  border-radius: 9px;
+  padding: 7px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sec-btn {
+  background: rgba(255, 255, 255, 0.09);
+  color: #e3ebff;
+}
+
+.sec-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.primary-btn {
+  background: linear-gradient(135deg, #5482ff, #8b5cf6);
+  color: #fff;
+}
+
+.primary-btn:hover {
+  filter: brightness(1.08);
+}
+
+.hint {
+  font-size: 11px;
+  color: #8ea0c2;
+}
+
+/* Instant glassmorphic hover tooltips on dock buttons */
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 9px);
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(14, 18, 30, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #eef3ff;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  z-index: 50;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+}
+
+[data-tip]:hover::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* Mini Pomodoro timer badge */
+.pomo-badge {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(18, 22, 36, 0.84);
+  border: 1px solid rgba(255, 130, 150, 0.45);
+  color: #ffdce4;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 16;
+  backdrop-filter: blur(10px);
+}

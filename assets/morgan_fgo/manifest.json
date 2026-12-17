@@ -1,0 +1,100 @@
+{
+  "stages": {
+    "stage1": {
+      "label": "第一再临 · 银发礼服",
+      "body": "../assets/morgan_fgo/stage1/body.png",
+      "width": 1002,
+      "height": 769,
+      "faceX": 410,
+      "faceY": 100,
+      "faceSize": 256,
+      "faces": [
+        "../assets/morgan_fgo/stage1/f0.png",
+        "../assets/morgan_fgo/stage1/f1.png",
+        "../assets/morgan_fgo/stage1/f2.png",
+        "../assets/morgan_fgo/stage1/f3.png",
+        "../assets/morgan_fgo/stage1/f4.png",
+        "../assets/morgan_fgo/stage1/f5.png",
+        "../assets/morgan_fgo/stage1/f6.png",
+        "../assets/morgan_fgo/stage1/f7.png",
+        "../assets/morgan_fgo/stage1/f8.png",
+        "../assets/morgan_fgo/stage1/f9.png",
+        "../assets/morgan_fgo/stage1/f10.png",
+        "../assets/morgan_fgo/stage1/f11.png",
+        "../assets/morgan_fgo/stage1/f12.png"
+      ]
+    },
+    "stage2": {
+      "label": "第二再临 · 妖精女王",
+      "body": "../assets/morgan_fgo/stage2/body.png",
+      "width": 1024,
+      "height": 768,
+      "faceX": 371,
+      "faceY": 159,
+      "faceSize": 256,
+      "faces": [
+        "../assets/morgan_fgo/stage2/f0.png",
+        "../assets/morgan_fgo/stage2/f1.png",
+        "../assets/morgan_fgo/stage2/f2.png",
+        "../assets/morgan_fgo/stage2/f3.png",
+        "../assets/morgan_fgo/stage2/f4.png",
+        "../assets/morgan_fgo/stage2/f5.png",
+        "../assets/morgan_fgo/stage2/f6.png",
+        "../assets/morgan_fgo/stage2/f7.png",
+        "../assets/morgan_fgo/stage2/f8.png",
+        "../assets/morgan_fgo/stage2/f9.png",
+        "../assets/morgan_fgo/stage2/f10.png",
+        "../assets/morgan_fgo/stage2/f11.png",
+        "../assets/morgan_fgo/stage2/f12.png"
+      ]
+    },
+    "stage3": {
+      "label": "第三再临 · 王冠执枪",
+      "body": "../assets/morgan_fgo/stage3/body.png",
+      "width": 1006,
+      "height": 769,
+      "faceX": 366,
+      "faceY": 94,
+      "faceSize": 256,
+      "faces": [
+        "../assets/morgan_fgo/stage3/f0.png",
+        "../assets/morgan_fgo/stage3/f1.png",
+        "../assets/morgan_fgo/stage3/f2.png",
+        "../assets/morgan_fgo/stage3/f3.png",
+        "../assets/morgan_fgo/stage3/f4.png",
+        "../assets/morgan_fgo/stage3/f5.png",
+        "../assets/morgan_fgo/stage3/f6.png",
+        "../assets/morgan_fgo/stage3/f7.png",
+        "../assets/morgan_fgo/stage3/f8.png",
+        "../assets/morgan_fgo/stage3/f9.png",
+        "../assets/morgan_fgo/stage3/f10.png",
+        "../assets/morgan_fgo/stage3/f11.png",
+        "../assets/morgan_fgo/stage3/f12.png"
+      ]
+    },
+    "winter": {
+      "label": "简易灵衣 · 冬之女王",
+      "body": "../assets/morgan_fgo/winter/body.png",
+      "width": 999,
+      "height": 768,
+      "faceX": 358,
+      "faceY": 154,
+      "faceSize": 256,
+      "faces": [
+        "../assets/morgan_fgo/winter/f0.png",
+        "../assets/morgan_fgo/winter/f1.png",
+        "../assets/morgan_fgo/winter/f2.png",
+        "../assets/morgan_fgo/winter/f3.png",
+        "../assets/morgan_fgo/winter/f4.png",
+        "../assets/morgan_fgo/winter/f5.png",
+        "../assets/morgan_fgo/winter/f6.png",
+        "../assets/morgan_fgo/winter/f7.png",
+        "../assets/morgan_fgo/winter/f8.png",
+        "../assets/morgan_fgo/winter/f9.png",
+        "../assets/morgan_fgo/winter/f10.png",
+        "../assets/morgan_fgo/winter/f11.png",
+        "../assets/morgan_fgo/winter/f12.png"
+      ]
+    }
+  }
+}
