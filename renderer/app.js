@@ -668,33 +668,41 @@ function createMorgan3dLance() {
     emissiveIntensity: 1.65,
     roughness: 0.12,
   });
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 1.55, 16), obsidian);
-  const collarGuard = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.014, 0.16, 8), obsidian);
-  collarGuard.position.y = 0.44;
-  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.28, 4), obsidian);
-  tip.position.y = 0.82;
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 1.54, 16), obsidian);
+  const collarGuard = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.014, 0.16, 8), obsidian);
+  collarGuard.position.y = 0.34;
+  const upperCollar = new THREE.Mesh(new THREE.ConeGeometry(0.040, 0.12, 4), obsidian);
+  upperCollar.position.y = 0.62;
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.22, 4), obsidian);
+  tip.position.y = 0.74;
   const cross = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.034, 0.022), obsidian);
-  cross.position.y = 0.64;
-  // Fleur-de-lis gothic side blades
+  cross.position.y = 0.52;
+  // Stage-2 Rhongomyniad gothic cross-halberd crescent wings & cyan runes
   for (const side of [-1, 1]) {
-    const wing = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.14, 4), obsidian);
-    wing.position.set(side * 0.16, 0.64, 0);
+    const wing = new THREE.Mesh(new THREE.ConeGeometry(0.030, 0.14, 4), obsidian);
+    wing.position.set(side * 0.16, 0.52, 0);
     wing.rotation.z = -side * (Math.PI / 2);
-    const bladeGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.016, 0), cyanGlow);
-    bladeGem.scale.set(2.2, 0.55, 0.55);
-    bladeGem.position.set(side * 0.10, 0.64, 0.008);
-    g.add(wing, bladeGem);
+    const barb = new THREE.Mesh(new THREE.ConeGeometry(0.020, 0.08, 4), obsidian);
+    barb.position.set(side * 0.09, 0.565, 0);
+    barb.rotation.z = -side * 0.45;
+    const barbLow = new THREE.Mesh(new THREE.ConeGeometry(0.020, 0.08, 4), obsidian);
+    barbLow.position.set(side * 0.09, 0.475, 0);
+    barbLow.rotation.z = Math.PI + side * 0.45;
+    const bladeGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.015, 0), cyanGlow);
+    bladeGem.scale.set(2.3, 0.55, 0.55);
+    bladeGem.position.set(side * 0.10, 0.52, 0.010);
+    g.add(wing, barb, barbLow, bladeGem);
   }
-  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.038, 0), cyanGlow);
-  core.scale.set(0.75, 1.35, 0.65);
-  core.position.y = 0.64;
-  for (let i = 0; i < 3; i++) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.018 - i * 0.002, 0.0032, 8, 20), cyanGlow);
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), cyanGlow);
+  core.scale.set(0.72, 1.38, 0.65);
+  core.position.y = 0.52;
+  for (let i = 0; i < 4; i++) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.016 - i * 0.0012, 0.0030, 8, 20), cyanGlow);
     ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.36 - i * 0.055;
+    ring.position.y = 0.27 - i * 0.048;
     g.add(ring);
   }
-  g.add(shaft, collarGuard, tip, cross, core);
+  g.add(shaft, collarGuard, upperCollar, tip, cross, core);
   return g;
 }
 
@@ -1080,6 +1088,18 @@ async function loadVrmAvatar(filePathOrUrl, isLocalFile = true) {
     if (lLower) lLower.rotation.z = 0.15;
     if (rLower) rLower.rotation.z = -0.15;
 
+    // Graceful anime finger curl: right hand wraps around Rhongomyniad staff, left hand relaxes naturally!
+    for (const [fIdx, finger] of ['Index', 'Middle', 'Ring', 'Little'].entries()) {
+      for (const seg of ['Proximal', 'Intermediate', 'Distal']) {
+        const rB = vrm.humanoid?.getNormalizedBoneNode(`right${finger}${seg}`);
+        if (rB) rB.rotation.z = -0.52 - fIdx * 0.05;
+        const lB = vrm.humanoid?.getNormalizedBoneNode(`left${finger}${seg}`);
+        if (lB) lB.rotation.z = 0.16 + fIdx * 0.06;
+      }
+    }
+    const rThumb = vrm.humanoid?.getNormalizedBoneNode('rightThumbProximal');
+    if (rThumb) { rThumb.rotation.y = -0.45; rThumb.rotation.z = -0.35; }
+
     glbSpinYaw = 0;
     avatarRoot.add(vrm.scene);
     currentVrm = vrm;
@@ -1123,28 +1143,28 @@ async function loadVrmAvatar(filePathOrUrl, isLocalFile = true) {
     if (rHand) {
       teacup.position.set(0.03, -0.02, 0.05);
       rHand.add(teacup);
+
+      // Official FGO Stage-2 pose: upright royal Rhongomyniad cross-staff gripped right inside Morgan's RIGHT palm (viewer's left!)
+      lance.scale.setScalar(0.84);
+      lance.position.set(-0.04, 0.02, 0.03);
+      lance.rotation.set(0.08, 0.0, 1.18);
+      rHand.add(lance);
     }
     if (lHand) {
       book.position.set(-0.04, 0.03, 0.08);
       book.rotation.set(-0.35, 0.2, 0);
       lHand.add(book);
-
-      // Upright royal Rhongomyniad staff framed cleanly inside stage
-      lance.scale.setScalar(0.80);
-      lance.position.set(0.07, -0.15, 0.02);
-      lance.rotation.set(0.05, 0.0, -0.74);
-      lHand.add(lance);
     }
     vrmProps = { teacup, book, lance };
     setVrmActivity('idle');
 
-    // Auto-frame upper/three-quarter body cleanly (full 5-spire Gothic Crown & Staff visible below bubble!)
+    // Auto-frame Stage-2 Morgan three-quarter view cleanly below speech bubble!
     const box = new THREE.Box3().setFromObject(vrm.scene);
     const size = box.getSize(new THREE.Vector3());
     const headNode = vrm.humanoid?.getNormalizedBoneNode('head');
     const headY = headNode ? headNode.getWorldPosition(new THREE.Vector3()).y : size.y * 0.85;
-    camera.position.set(0, headY - 0.10, Math.max(1.62, size.y * 1.28));
-    camera.lookAt(0, headY - 0.17, 0);
+    camera.position.set(0, headY - 0.14, Math.max(1.56, size.y * 1.16));
+    camera.lookAt(0, headY - 0.20, 0);
     applyAvatarScale();
   } catch (err) {
     if (tempBlobUrl) URL.revokeObjectURL(tempBlobUrl);
@@ -1371,15 +1391,15 @@ function animate() {
     const actEnv = activeAction ? Math.sin(Math.min(1, (t - activeAction.start) / activeAction.duration) * Math.PI) : 0;
     const actType = activeAction?.type || '';
 
-    // Expressive skeletal arm poses for FGO-style actions & continuous 3D activities (idle with Rhongomyniad staff / tea / reading / working)!
-    let targetLUZ = 0.88 + Math.sin(t * 1.4) * 0.022;
-    let targetRUZ = -1.15 - Math.sin(t * 1.4) * 0.025;
-    let targetLUX = -0.22;
-    let targetRUX = 0;
-    let targetRLZ = -0.15;
-    let targetRLX = 0;
-    let targetLLZ = 0.32;
-    let targetLLX = -0.18;
+    // Expressive skeletal arm poses for FGO Stage-2 Morgan (right hand gripping upright Rhongomyniad staff, left arm relaxed gracefully)!
+    let targetLUZ = 1.18 + Math.sin(t * 1.4) * 0.018;
+    let targetRUZ = -0.88 - Math.sin(t * 1.4) * 0.020;
+    let targetLUX = -0.08;
+    let targetRUX = -0.14;
+    let targetRLZ = -0.28;
+    let targetRLX = -0.12;
+    let targetLLZ = 0.16;
+    let targetLLX = -0.12;
     let activityHeadPitch = 0;
     let activityHeadYaw = 0;
     let activityBlinkForce = 0;
@@ -1454,8 +1474,10 @@ function animate() {
     if (chest) chest.rotation.x = Math.sin(t * 1.7) * 0.02 + actRotX * 0.012;
     if (head) {
       const yawOffset = (actType === 'tsundere' ? -actEnv * 0.42 : 0) + activityHeadYaw;
-      const targetYaw = THREE.MathUtils.clamp(cursorTarget.nx * 0.22 + yawOffset, -0.5, 0.5);
-      const targetPitch = THREE.MathUtils.clamp(-cursorTarget.ny * 0.14 + actRotX * 0.02 + activityHeadPitch, -0.35, 0.35);
+      const targetYaw = THREE.MathUtils.clamp(cursorTarget.nx * 0.16 + yawOffset, -0.38, 0.38);
+      // Keep chin subtly tucked in an aristocratic queen gaze (prevent awkward upward chin tilt when cursor is far above window!)
+      const rawPitch = -cursorTarget.ny * 0.09 + actRotX * 0.02 + activityHeadPitch;
+      const targetPitch = THREE.MathUtils.clamp(rawPitch + 0.04, -0.14, 0.28);
       head.rotation.y += (targetYaw - head.rotation.y) * 0.12;
       head.rotation.x += (targetPitch - head.rotation.x) * 0.12;
       head.rotation.z += (actRotZ * 0.03 - head.rotation.z) * 0.12;

@@ -21,7 +21,7 @@ const CONFIG_PATH = path.join(CONFIG_DIR, 'config.json');
 const DEFAULT_CONFIG = {
   backendMode: 'antigravity', // 'antigravity' | 'gemini'
   agyPath: path.join(os.homedir(), '.local', 'bin', 'agy'),
-  agyModel: 'Gemini 4 Neon (Low)',
+  agyModel: 'Gemini Neon (Low)',
   agyConversationId: '',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
   geminiBaseUrl: 'https://generativelanguage.googleapis.com',
@@ -45,7 +45,7 @@ const DEFAULT_CONFIG = {
   minimaxVoiceId: 'female-yujie',
   autoAppSense: true,
   windowPerch: false,
-  avatarType: 'builtin', // 'builtin' | 'vrm' | 'image'
+  avatarType: 'vrm', // 'builtin' | 'vrm' | 'image'
   avatarPath: '',
   morganOutfit: 'stage2', // 'stage1' | 'stage2' | 'stage3' | 'winter'
   avatarScale: 1.0,
@@ -502,7 +502,7 @@ function callAntigravity(userText, audioBase64 = '') {
       args.push('--add-dir', micTmpDir, '--mode', 'auto');
     }
     if (config.agyModel) {
-      args.push('--model', config.agyModel);
+      args.push('--model', String(config.agyModel).replace(/^Gemini\s+4\s+/i, 'Gemini '));
     }
     if (config.agyConversationId) {
       args.push('-r', config.agyConversationId);
@@ -902,7 +902,7 @@ function killWarmAgyStream() {
 function ensureWarmAgyStream() {
   const agyBin = config.agyPath || path.join(os.homedir(), '.local', 'bin', 'agy');
   if (!fs.existsSync(agyBin)) return null;
-  const desiredModel = config.agyModel || 'Gemini 4 Neon (Low)';
+  const desiredModel = String(config.agyModel || 'Gemini Neon (Low)').replace(/^Gemini\s+4\s+/i, 'Gemini ');
   if (agyStreamProc && agyStreamProc.stdin && agyStreamProc.stdin.writable && agyStreamModel === desiredModel) {
     return agyStreamProc;
   }
