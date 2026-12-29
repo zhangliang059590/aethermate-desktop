@@ -112,6 +112,7 @@ for (const src of lines.slice(1)) {
 
 # Copy runtime assets (excluding heavy raw build intermediates)
 cp assets/morgan.png "$APP_RES/assets/" 2>/dev/null || true
+cp assets/morgan_3d.vrm "$APP_RES/assets/" 2>/dev/null || true
 cp assets/morgan_true3d.glb "$APP_RES/assets/" 2>/dev/null || true
 ditto assets/morgan_fgo "$APP_RES/assets/morgan_fgo"
 ditto assets/morgan_daily "$APP_RES/assets/morgan_daily"

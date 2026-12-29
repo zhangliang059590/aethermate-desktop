@@ -273,6 +273,7 @@ let vrmProps = { teacup: null, book: null, lance: null };
 let vrmActivity = 'idle'; // 'idle' | 'tea' | 'reading' | 'working'
 let glbBaseY = 0;
 let glbSpinYaw = 0;
+let vrmBaseYaw = 0;
 let isSpinningGlb = false;
 let builtinRig = null;
 const clock = new THREE.Clock();
@@ -660,24 +661,40 @@ function createMorgan3dBackBow() {
 
 function createMorgan3dLance() {
   const g = new THREE.Group();
-  const obsidian = new THREE.MeshStandardMaterial({ color: 0x161a28, roughness: 0.25, metalness: 0.85 });
+  const obsidian = new THREE.MeshStandardMaterial({ color: 0x151926, roughness: 0.24, metalness: 0.86 });
   const cyanGlow = new THREE.MeshStandardMaterial({
-    color: 0x70dcff,
-    emissive: 0x2cb4ff,
-    emissiveIntensity: 1.5,
+    color: 0x6ce0ff,
+    emissive: 0x22b6ff,
+    emissiveIntensity: 1.65,
     roughness: 0.12,
   });
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 1.35, 14), obsidian);
-  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.26, 4), obsidian);
-  tip.position.y = 0.78;
-  const cross = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.032, 0.02), obsidian);
-  cross.position.y = 0.62;
-  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), cyanGlow);
-  core.position.y = 0.62;
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.004, 8, 20), cyanGlow);
-  ring.rotation.x = Math.PI / 2;
-  ring.position.y = 0.45;
-  g.add(shaft, tip, cross, core, ring);
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 1.55, 16), obsidian);
+  const collarGuard = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.014, 0.16, 8), obsidian);
+  collarGuard.position.y = 0.44;
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.28, 4), obsidian);
+  tip.position.y = 0.82;
+  const cross = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.034, 0.022), obsidian);
+  cross.position.y = 0.64;
+  // Fleur-de-lis gothic side blades
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.14, 4), obsidian);
+    wing.position.set(side * 0.16, 0.64, 0);
+    wing.rotation.z = -side * (Math.PI / 2);
+    const bladeGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.016, 0), cyanGlow);
+    bladeGem.scale.set(2.2, 0.55, 0.55);
+    bladeGem.position.set(side * 0.10, 0.64, 0.008);
+    g.add(wing, bladeGem);
+  }
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.038, 0), cyanGlow);
+  core.scale.set(0.75, 1.35, 0.65);
+  core.position.y = 0.64;
+  for (let i = 0; i < 3; i++) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.018 - i * 0.002, 0.0032, 8, 20), cyanGlow);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.36 - i * 0.055;
+    g.add(ring);
+  }
+  g.add(shaft, collarGuard, tip, cross, core);
   return g;
 }
 
@@ -685,7 +702,7 @@ function setVrmActivity(act) {
   vrmActivity = act || 'idle';
   if (vrmProps.teacup) vrmProps.teacup.visible = vrmActivity === 'tea';
   if (vrmProps.book) vrmProps.book.visible = vrmActivity === 'reading';
-  if (vrmProps.lance) vrmProps.lance.visible = false;
+  if (vrmProps.lance) vrmProps.lance.visible = Boolean(currentVrm && vrmActivity === 'idle');
 }
 
 function clearAvatarScene() {
@@ -1048,6 +1065,7 @@ async function loadVrmAvatar(filePathOrUrl, isLocalFile = true) {
 
     VRMUtils.removeUnnecessaryVertices(gltf.scene);
     VRMUtils.combineSkeletons(gltf.scene);
+    vrmBaseYaw = vrm.meta?.metaVersion === '0' ? Math.PI : 0;
     if (vrm.meta?.metaVersion === '0') {
       VRMUtils.rotateVRM0(vrm);
     }
@@ -1072,7 +1090,12 @@ async function loadVrmAvatar(filePathOrUrl, isLocalFile = true) {
     const rHand = vrm.humanoid?.getNormalizedBoneNode('rightHand');
     const lHand = vrm.humanoid?.getNormalizedBoneNode('leftHand');
 
-    if (!isLocalFile) {
+    let hasBuiltInCrown = false;
+    vrm.scene.traverse((obj) => {
+      if (obj.name && obj.name.includes('Morgan_Crown')) hasBuiltInCrown = true;
+    });
+
+    if (!isLocalFile && !hasBuiltInCrown) {
       if (headBone) {
         const crown = createMorgan3dCrown();
         crown.position.set(0, 0.145, 0.01);
@@ -1106,20 +1129,22 @@ async function loadVrmAvatar(filePathOrUrl, isLocalFile = true) {
       book.rotation.set(-0.35, 0.2, 0);
       lHand.add(book);
 
-      lance.position.set(-0.02, 0.12, 0.04);
-      lance.rotation.set(0.08, 0, 0.12);
+      // Upright royal Rhongomyniad staff framed cleanly inside stage
+      lance.scale.setScalar(0.80);
+      lance.position.set(0.07, -0.15, 0.02);
+      lance.rotation.set(0.05, 0.0, -0.74);
       lHand.add(lance);
     }
     vrmProps = { teacup, book, lance };
     setVrmActivity('idle');
 
-    // Auto-frame upper body cleanly
+    // Auto-frame upper/three-quarter body cleanly (full 5-spire Gothic Crown & Staff visible below bubble!)
     const box = new THREE.Box3().setFromObject(vrm.scene);
     const size = box.getSize(new THREE.Vector3());
     const headNode = vrm.humanoid?.getNormalizedBoneNode('head');
     const headY = headNode ? headNode.getWorldPosition(new THREE.Vector3()).y : size.y * 0.85;
-    camera.position.set(0, headY - 0.14, Math.max(1.2, size.y * 1.05));
-    camera.lookAt(0, headY - 0.2, 0);
+    camera.position.set(0, headY - 0.10, Math.max(1.62, size.y * 1.28));
+    camera.lookAt(0, headY - 0.17, 0);
     applyAvatarScale();
   } catch (err) {
     if (tempBlobUrl) URL.revokeObjectURL(tempBlobUrl);
@@ -1330,9 +1355,9 @@ function animate() {
     const lLower = currentVrm.humanoid?.getNormalizedBoneNode('leftLowerArm');
     const rLower = currentVrm.humanoid?.getNormalizedBoneNode('rightLowerArm');
 
-    // Smooth 360° user spin + Genshin-style natural weight-shifting & subtle torso sway
-    const weightShift = Math.sin(t * 0.72) * 0.018;
-    currentVrm.scene.rotation.y += (glbSpinYaw + Math.sin(t * 0.45) * 0.04 - currentVrm.scene.rotation.y) * 0.12;
+    // Smooth 360° user spin (preserving VRM 0.x Math.PI front-facing base yaw!) + Genshin-style natural weight-shifting
+    const weightShift = Math.sin(t * 0.72) * 0.014;
+    currentVrm.scene.rotation.y += (vrmBaseYaw + glbSpinYaw + Math.sin(t * 0.45) * 0.035 - currentVrm.scene.rotation.y) * 0.12;
     currentVrm.scene.position.x = weightShift;
     currentVrm.scene.position.y = Math.sin(t * 1.65) * 0.014 - actY * 0.004;
 
@@ -1346,15 +1371,15 @@ function animate() {
     const actEnv = activeAction ? Math.sin(Math.min(1, (t - activeAction.start) / activeAction.duration) * Math.PI) : 0;
     const actType = activeAction?.type || '';
 
-    // Expressive skeletal arm poses for FGO-style actions & continuous 3D activities (tea / reading / working)!
-    let targetLUZ = 1.15 + Math.sin(t * 1.4) * 0.03;
-    let targetRUZ = -1.15 - Math.sin(t * 1.4) * 0.03;
-    let targetLUX = 0;
+    // Expressive skeletal arm poses for FGO-style actions & continuous 3D activities (idle with Rhongomyniad staff / tea / reading / working)!
+    let targetLUZ = 0.88 + Math.sin(t * 1.4) * 0.022;
+    let targetRUZ = -1.15 - Math.sin(t * 1.4) * 0.025;
+    let targetLUX = -0.22;
     let targetRUX = 0;
     let targetRLZ = -0.15;
     let targetRLX = 0;
-    let targetLLZ = 0.15;
-    let targetLLX = 0;
+    let targetLLZ = 0.32;
+    let targetLLX = -0.18;
     let activityHeadPitch = 0;
     let activityHeadYaw = 0;
     let activityBlinkForce = 0;
@@ -1439,13 +1464,28 @@ function animate() {
     const expr = currentVrm.expressionManager;
     if (expr) {
       expr.setValue('blink', Math.max(blinkVal, activityBlinkForce));
-      expr.setValue('aa', mouthOpenLevel);
-      expr.setValue('ih', mouthOpenLevel * 0.35);
-      expr.setValue('ou', mouthOpenLevel * 0.25);
-      expr.setValue('happy', (currentEmotion === 'smile' || currentEmotion === 'smirk') ? 0.7 : (avatarMood === 'speaking' ? 0.2 : 0.06));
-      expr.setValue('angry', currentEmotion === 'annoyed' ? 0.6 : 0);
+      // Multi-vowel 58-blendshape anime syllable articulation (aa / oh / ih / ee / ou)
+      const vWave = Math.sin(t * 11.5);
+      const vWave2 = Math.cos(t * 8.3);
+      expr.setValue('aa', mouthOpenLevel * (0.68 + 0.32 * Math.max(0, vWave)));
+      expr.setValue('oh', mouthOpenLevel * 0.42 * Math.max(0, -vWave));
+      expr.setValue('ih', mouthOpenLevel * 0.38 * Math.max(0, vWave2));
+      expr.setValue('ee', mouthOpenLevel * 0.28 * Math.max(0, -vWave2));
+      expr.setValue('ou', mouthOpenLevel * 0.24);
+      expr.setValue('happy', (currentEmotion === 'smile' || currentEmotion === 'smirk') ? 0.65 : (avatarMood === 'speaking' ? 0.18 : 0.05));
+      expr.setValue('angry', (currentEmotion === 'annoyed' || currentEmotion === 'stern') ? 0.52 : 0);
       expr.setValue('relaxed', currentEmotion === 'thinking' ? 0.65 : 0);
-      expr.setValue('surprised', currentEmotion === 'blush' ? 0.45 : 0);
+      expr.setValue('surprised', currentEmotion === 'blush' ? 0.4 : 0);
+    }
+    const lEye = currentVrm.humanoid?.getNormalizedBoneNode('leftEye');
+    const rEye = currentVrm.humanoid?.getNormalizedBoneNode('rightEye');
+    if (lEye && rEye) {
+      const eyeYaw = THREE.MathUtils.clamp(cursorTarget.nx * 0.08, -0.11, 0.11);
+      const eyePitch = THREE.MathUtils.clamp(-cursorTarget.ny * 0.06, -0.08, 0.08);
+      lEye.rotation.y = eyeYaw;
+      rEye.rotation.y = eyeYaw;
+      lEye.rotation.x = eyePitch;
+      rEye.rotation.x = eyePitch;
     }
     // Natural SpringBone breeze for 3D VRM hair & skirt inertia
     if (currentVrm.springBoneManager?.joints) {
@@ -3045,13 +3085,13 @@ btnOutfit.addEventListener('click', async () => {
 btnPickVrm.addEventListener('click', pickCustomAvatar);
 
 btnUse3dMorgan.addEventListener('click', async () => {
-  config = await window.aetherAPI.setConfig({ avatarType: 'glb', avatarPath: '' });
-  await loadGlbAvatar('../assets/morgan_true3d.glb', false);
+  config = await window.aetherAPI.setConfig({ avatarType: 'vrm', avatarPath: '' });
+  await loadVrmAvatar('../assets/morgan_3d.vrm', false);
   settingsModal.classList.add('hidden');
   window.aetherAPI.setSettingsOpen(false);
   updateMousePassthrough();
-  triggerAction('pat', 1.3);
-  showBubble('已切换真 3D 骨骼摩根！点 👗 切换 3D 喝红茶/看书翻页/托腮，点 ✨ 触发施法/欠身，右键拖动 360° 旋转。');
+  triggerAction('regal', 1.2);
+  showBubble('已切换真 3D 分件精模摩根（VRM MToon 赛璐璐 + 58 维面部口型表情 + 银发/披风物理飘动）！点 👗 切换 3D 喝红茶/看书翻页/托腮/执枪，右键拖动 360° 旋转。');
 });
 
 btnUseBuiltin.addEventListener('click', async () => {
